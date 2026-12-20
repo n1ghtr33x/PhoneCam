@@ -143,7 +143,13 @@ class StreamingTest {
             set("mirror", true)
             set("zoom", 2)
             send(JSONObject().put("type", "focus").put("x", 0.5).put("y", 0.5))
-            until("зум в state") { control("state")(it) && JSONObject(String(it.payload)).getJSONObject("settings").getDouble("zoom") > 1.0 }
+            // Камера эмулятора может не уметь зум: тогда приложение обязано вернуть ближайшее значение.
+            val zoom = minOf(2.0, lenses.getJSONObject(0).getDouble("maxZoom"))
+            until("зеркало и зум в state") {
+                control("state")(it) && JSONObject(String(it.payload)).getJSONObject("settings").let { s ->
+                    s.getBoolean("mirror") && s.getDouble("zoom") == zoom
+                }
+            }
 
             set("audio", true)
             val audio = until("формат звука") { it.type == Protocol.AUDIO_CONFIG }
