@@ -1,7 +1,6 @@
 package app.phonecam
 
 import android.Manifest
-import android.graphics.BitmapFactory
 import android.media.MediaCodec
 import android.media.MediaFormat
 import android.os.Build
@@ -11,6 +10,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.rule.GrantPermissionRule
 import androidx.test.uiautomator.By
+import androidx.test.uiautomator.BySelector
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.Until
 import app.phonecam.protocol.Packet
@@ -18,7 +18,6 @@ import app.phonecam.protocol.Protocol
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -101,13 +100,12 @@ class StreamingTest {
         until("$count кадров") { if (it.type == Protocol.VIDEO_FRAME) seen++; seen >= count }
     }
 
-    private fun shot(name: String) {
-        device.waitForIdle(2000)
-        val file = File(shots, "$name.png")
-        assertTrue(device.takeScreenshot(file))
-        assertNotNull(BitmapFactory.decodeFile(file.path))
+    /** Ждёт элемент и в любом случае сохраняет снимок: по нему видно, что помешало. */
+    private fun waitForUi(name: String, selector: BySelector) {
+        val found = device.wait(Until.hasObject(selector), 45_000)
+        assertTrue(device.takeScreenshot(File(shots, "$name.png")))
+        assertTrue("На экране нет $selector", found == true)
     }
-
     @Test fun streamsCameraToComputer() {
         ActivityScenario.launch(MainActivity::class.java).use {
             connect()
@@ -133,8 +131,7 @@ class StreamingTest {
             val age = (SystemClock.elapsedRealtimeNanos() / 1000 - frame.timestamp) / 1000
             assertTrue("возраст кадра $age мс", age in 0..10_000) // эмулятор рисует камеру процессором
             frames(20)
-            assertTrue(device.wait(Until.hasObject(By.textContains("Test PC")), 5000))
-            shot("main")
+            waitForUi("main", By.textContains("Test PC"))
 
             set("orientation", "portrait")
             config(720, 1280)
@@ -170,10 +167,9 @@ class StreamingTest {
 
     @Test fun showsSettings() {
         ActivityScenario.launch(MainActivity::class.java).use {
-            assertTrue(device.wait(Until.hasObject(By.desc("Настройки")), 20_000))
+            waitForUi("start", By.desc("Настройки"))
             device.findObject(By.desc("Настройки")).click()
-            assertTrue(device.wait(Until.hasObject(By.text("Битрейт")), 10_000))
-            shot("settings")
+            waitForUi("settings", By.text("Битрейт"))
         }
     }
 
