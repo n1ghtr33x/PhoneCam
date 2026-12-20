@@ -1,0 +1,47 @@
+// C API для студии: декодер H.264 (Media Foundation + D3D11) и обработка кадров.
+#pragma once
+
+#include <cstdint>
+
+#ifdef PHONECAM_NATIVE_EXPORTS
+#define PC_API extern "C" __declspec(dllexport)
+#else
+#define PC_API extern "C" __declspec(dllimport)
+#endif
+
+// Кадр NV12 (BT.709, limited range).
+struct PcFrame {
+    const uint8_t* y;
+    const uint8_t* uv;
+    int32_t strideY;
+    int32_t strideUV;
+    int32_t width;
+    int32_t height;
+    int64_t timestamp;
+};
+
+struct PcProcess {
+    // Видимая область исходного кадра в пикселях.
+    double srcX, srcY, srcWidth, srcHeight;
+    // Куда её вписать в выходном кадре; остальное — чёрные поля. Чётные числа.
+    int32_t dstX, dstY, dstWidth, dstHeight;
+    int32_t flipHorizontal;
+    int32_t flipVertical;
+    double brightness;  // -1…1
+    double contrast;    // 0…2
+    double saturation;  // 0…2
+};
+
+PC_API int32_t PcDecoderCreate(int32_t useHardware, void** decoder);
+PC_API void PcDecoderDestroy(void* decoder);
+// Один access unit в Annex B. Результат — HRESULT.
+PC_API int32_t PcDecoderFeed(void* decoder, const uint8_t* data, int32_t length, int64_t timestamp);
+// S_OK — кадр готов (указатели действуют до следующего вызова), S_FALSE — кадров пока нет.
+PC_API int32_t PcDecoderReceive(void* decoder, PcFrame* frame);
+
+// Пишет выходной NV12 плотно: stride == width, UV сразу после Y.
+PC_API int32_t PcProcessFrame(const PcFrame* source, const PcProcess* options, uint8_t* output, int32_t width,
+                              int32_t height);
+// NV12 → BGRA с уменьшением для превью.
+PC_API int32_t PcConvertToBgra(const uint8_t* nv12, int32_t width, int32_t height, uint8_t* bgra, int32_t bgraWidth,
+                               int32_t bgraHeight, int32_t bgraStride);

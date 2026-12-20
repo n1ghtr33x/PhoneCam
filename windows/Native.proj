@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Собирает все C++ части: msbuild windows\Native.proj -->
+<Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <PropertyGroup>
+    <Configuration Condition="'$(Configuration)'==''">Release</Configuration>
+  </PropertyGroup>
+  <ItemGroup>
+    <Native Include="Native\PhoneCamNative.vcxproj;VirtualCam\MediaFoundation\PhoneCamMF.vcxproj;VirtualCam\DirectShow\PhoneCamDS.vcxproj;VirtualCam\Test\VirtualCamTest.vcxproj">
+      <AdditionalProperties>Platform=x64</AdditionalProperties>
+    </Native>
+    <!-- 32-битные приложения видят только 32-битные фильтры DirectShow. -->
+    <Native Include="VirtualCam\DirectShow\PhoneCamDS.vcxproj">
+      <AdditionalProperties>Platform=Win32</AdditionalProperties>
+    </Native>
+  </ItemGroup>
+  <Target Name="Build">
+    <MSBuild Projects="@(Native)" Properties="Configuration=$(Configuration)" BuildInParallel="true" />
+  </Target>
+</Project>
