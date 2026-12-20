@@ -9,8 +9,14 @@ public enum VanishEffect { Dissolve, Cut, Teleport, Glitch, Smoke, Dust, Shatter
 
 public sealed record VanishOptions
 {
+    public const string PhoneMicrophone = "phone";
+
     public bool Enabled { get; init; }
-    public Gesture Gesture { get; init; } = Gesture.Victory;
+    public GestureMode Mode { get; init; } = GestureMode.Meme;
+    public GestureTuning Tuning { get; init; } = new();
+    public IReadOnlyList<RecordedGesture> Gestures { get; init; } = [];
+    /// <summary>Микрофон для щелчка: пустая строка — по умолчанию в Windows, PhoneMicrophone — телефон, иначе устройство.</summary>
+    public string Microphone { get; init; } = "";
     public VanishEffect Effect { get; init; } = VanishEffect.Dust;
     public int DurationMs { get; init; } = 1400;
     /// <summary>Имя встроенного звука, путь к файлу или пустая строка.</summary>
@@ -20,8 +26,12 @@ public sealed record VanishOptions
 }
 
 /// <param name="Coverage">Какая доля фона известна, 0…1.</param>
+/// <param name="Pose">Что сейчас показывают руки.</param>
+/// <param name="Progress">Как продвигается жест: печати, щелчок, совпадение.</param>
 /// <param name="Countdown">Секунды до запоминания фона или null.</param>
-public sealed record VanishStatus(bool Ready, bool Hidden, double Coverage, Gesture Pose, int? Countdown, string Device, double MatteMs);
+/// <param name="RecordIn">Секунды до записи жеста или null; 0 — идёт запись.</param>
+public sealed record VanishStatus(bool Ready, bool Hidden, double Coverage, string Pose, string Progress, int? Countdown,
+    int? RecordIn, string Device, double MatteMs);
 
 /// <summary>
 /// Стоит между декодером и обработкой картинки. Пока человек виден, кадры проходят нетронутыми, а фоновый
@@ -30,20 +40,28 @@ public sealed record VanishStatus(bool Ready, bool Hidden, double Coverage, Gest
 public sealed unsafe class VanishEngine : IDisposable
 {
     private const int MaxSide = 1920;
+    private const double RecordDelayMs = 3000, RecordMs = 1500, FaceIntervalMs = 100;
     private static readonly TimeSpan RememberDelay = TimeSpan.FromSeconds(5);
 
     private readonly Func<IMatting> _createMatting;
     private readonly Func<IHandTracker> _createHands;
+    private readonly Func<IFaceFinder?> _createFace;
     private readonly nint _native = NativeMethods.PcVanishCreate();
     private readonly object _mattingLock = new();
     private readonly AutoResetEvent _wake = new(false);
     private readonly Thread _worker;
     private readonly Stopwatch _clock = Stopwatch.StartNew();
-    private readonly GestureRecognizer _recognizer = new();
+    private readonly GestureController _gestures = new();
     private readonly FrameBuffer _work = new(), _background = new(), _output = new();
 
     private IMatting? _matting;
     private IHandTracker? _hands;
+    private IFaceFinder? _faceFinder;
+    private FaceBox? _face;
+    private double _backgroundTime, _lastFace = -1e9;
+    private readonly object _recordLock = new();
+    private double? _recordStart;
+    private List<GestureFrame> _recorded = [];
     private volatile VanishOptions _options = new();
     private volatile bool _stop, _ready, _hidden, _workerBusy, _failed;
     private float _progress;
@@ -55,12 +73,13 @@ public sealed unsafe class VanishEngine : IDisposable
     private int _frames;
     private bool _hasOutput;
 
-    public VanishEngine() : this(() => new MattingModel(allowGpu: true), () => new HandTracker()) { }
+    public VanishEngine() : this(() => new MattingModel(allowGpu: true), () => new HandTracker(), CreateFaceFinder) { }
 
-    public VanishEngine(Func<IMatting> createMatting, Func<IHandTracker> createHands)
+    public VanishEngine(Func<IMatting> createMatting, Func<IHandTracker> createHands, Func<IFaceFinder?> createFace)
     {
         _createMatting = createMatting;
         _createHands = createHands;
+        _createFace = createFace;
         _worker = new Thread(Work) { IsBackground = true, Name = "PhoneCam vanish", Priority = ThreadPriority.BelowNormal };
         _worker.Start();
     }
@@ -70,8 +89,21 @@ public sealed unsafe class VanishEngine : IDisposable
     /// <summary>Переход начался: true — исчезает, false — появляется.</summary>
     public event Action<bool>? Switched;
     public event Action<string>? Error;
+    /// <summary>Запись жеста закончена; null — руку не увидели.</summary>
+    public event Action<RecordedGesture?>? Recorded;
 
     public bool Hidden => _hidden;
+
+    /// <summary>Возраст кадра по метке телефона, мс: звук и руки сравниваются по времени съёмки.</summary>
+    public Func<ulong, double?>? AgeProvider { get; set; }
+
+    private double NowMs => _clock.Elapsed.TotalMilliseconds;
+
+    private static FaceFinder? CreateFaceFinder()
+    {
+        try { return new FaceFinder(); }
+        catch (Exception e) when (e is COMException or NotImplementedException or TypeLoadException) { return null; }
+    }
 
     public VanishOptions Options
     {
@@ -80,6 +112,7 @@ public sealed unsafe class VanishEngine : IDisposable
         {
             bool wasEnabled = _options.Enabled;
             _options = value;
+            _gestures.Configure(value.Mode, value.Tuning, value.Gestures);
             if (value.Enabled && !wasEnabled) _failed = false;
             if (!value.Enabled && _hidden) _hidden = false;
             _wake.Set();
@@ -102,6 +135,24 @@ public sealed unsafe class VanishEngine : IDisposable
         if (_options.Enabled && _ready) Interlocked.Exchange(ref _rememberAt, (_clock.Elapsed + RememberDelay).Ticks);
     }
 
+    /// <summary>Звук для распознавания щелчка: моно, −1…1; ageMs — сколько миллисекунд назад записан последний сэмпл.</summary>
+    public void Listen(ReadOnlySpan<float> samples, int rate, double ageMs)
+    {
+        if (_options.Enabled && _ready) _gestures.Listen(samples, rate, NowMs - ageMs);
+    }
+
+    /// <summary>Через 3 секунды записывает полторы секунды рук и строит по ним жест.</summary>
+    public void RecordGesture()
+    {
+        if (!_options.Enabled || !_ready) return;
+        lock (_recordLock)
+        {
+            if (_recordStart is not null) return;
+            _recordStart = NowMs + RecordDelayMs;
+            _recorded = [];
+        }
+    }
+
     /// <summary>Вызывается на потоке видео. Результат действует до следующего вызова.</summary>
     public NativeFrame Process(in NativeFrame frame)
     {
@@ -122,6 +173,7 @@ public sealed unsafe class VanishEngine : IDisposable
         if (idle)
         {
             _background.CopyFrom(source);
+            _backgroundTime = now.TotalMilliseconds - (AgeProvider?.Invoke((ulong)frame.Timestamp) ?? 0);
             _workerBusy = true;
             _wake.Set();
         }
@@ -196,6 +248,7 @@ public sealed unsafe class VanishEngine : IDisposable
     {
         ReportStatus(force: true);
         _hands ??= _createHands();
+        _faceFinder ??= _createFace();
         _matting ??= _createMatting();
         _ready = true;
         ReportStatus(force: true);
@@ -208,11 +261,7 @@ public sealed unsafe class VanishEngine : IDisposable
         var frame = _background.Frame(0);
         var now = _clock.Elapsed;
 
-        if (options.Gesture != Gesture.None)
-        {
-            if (_recognizer.Update(_hands!.Track(frame), options.Gesture, now)) Toggle();
-        }
-        else _recognizer.Reset();
+        WatchHands(frame, options);
 
         long remember = Interlocked.Read(ref _rememberAt);
         bool rememberNow = remember != 0 && now.Ticks >= remember;
@@ -240,6 +289,37 @@ public sealed unsafe class VanishEngine : IDisposable
         ReportStatus(force: false);
     }
 
+    private void WatchHands(in NativeFrame frame, VanishOptions options)
+    {
+        double? record;
+        lock (_recordLock) record = _recordStart;
+        if (options.Mode == GestureMode.Off && record is null) return;
+
+        double time = _backgroundTime;
+        var hands = _hands!.Track(frame);
+        if (_faceFinder is { } finder && (record is not null || _gestures.NeedsFace) && time - _lastFace >= FaceIntervalMs)
+        {
+            _lastFace = time;
+            _face = finder.Find(frame);
+        }
+        if (record is not { } start)
+        {
+            if (_gestures.Update(hands, _face, time, _hidden)) Toggle();
+            return;
+        }
+        // Во время записи жесты не срабатывают.
+        if (time < start) return;
+        if (time < start + RecordMs)
+        {
+            _recorded.Add(new GestureFrame(hands, time, _face));
+            return;
+        }
+        var gesture = GestureRecorder.Build(_recorded);
+        lock (_recordLock) _recordStart = null;
+        Recorded?.Invoke(gesture);
+        ReportStatus(force: true);
+    }
+
     private void ReportStatus(bool force)
     {
         var now = _clock.Elapsed;
@@ -247,7 +327,12 @@ public sealed unsafe class VanishEngine : IDisposable
         _lastStatus = now;
         long remember = Interlocked.Read(ref _rememberAt);
         int? countdown = remember == 0 ? null : Math.Max(0, (int)Math.Ceiling((TimeSpan.FromTicks(remember) - now).TotalSeconds));
-        StatusChanged?.Invoke(new VanishStatus(_ready, _hidden, Math.Max(0, _coverage), _recognizer.Pose, countdown, _matting?.Device ?? "", _matteMs));
+        double? record;
+        lock (_recordLock) record = _recordStart;
+        int? recordIn = record is { } start ? Math.Max(0, (int)Math.Ceiling((start - now.TotalMilliseconds) / 1000)) : null;
+        var (pose, progress) = _options.Mode == GestureMode.Off ? ("", "") : _gestures.Describe();
+        StatusChanged?.Invoke(new VanishStatus(_ready, _hidden, Math.Max(0, _coverage), pose, progress, countdown, recordIn,
+            _matting?.Device ?? "", _matteMs));
     }
 
     private void Fail(Exception e)
@@ -263,6 +348,7 @@ public sealed unsafe class VanishEngine : IDisposable
         _wake.Set();
         _worker.Join();
         _hands?.Dispose();
+        _faceFinder?.Dispose();
         _matting?.Dispose();
         NativeMethods.PcVanishDestroy(_native);
         _work.Dispose();

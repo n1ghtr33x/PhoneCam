@@ -61,6 +61,9 @@ public sealed unsafe class TestEncoder : IDisposable
 
     private byte[]? _image;
 
+    /// <summary>Готовый кадр YUV 4:2:0 размером с кодер; важнее картинки и четвертей.</summary>
+    public byte[]? NextFrame { get; set; }
+
     public int Width { get; }
     public int Height { get; }
     public int Fps { get; }
@@ -99,6 +102,17 @@ public sealed unsafe class TestEncoder : IDisposable
 
     private void Draw()
     {
+        if (NextFrame is { } planes)
+        {
+            int at = 0;
+            for (uint plane = 0; plane < 3; plane++)
+            {
+                int w = plane == 0 ? Width : Width / 2, h = plane == 0 ? Height : Height / 2;
+                for (int y = 0; y < h; y++, at += w)
+                    planes.AsSpan(at, w).CopyTo(new Span<byte>(_frame->data[plane] + y * _frame->linesize[plane], w));
+            }
+            return;
+        }
         if (ImagePath is not null)
         {
             DrawImage(_image ??= LoadImage(ImagePath));

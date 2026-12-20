@@ -21,6 +21,10 @@
     <None Include="..\models\*.onnx" Link="models\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 
+  <ItemGroup>
+    <None Include="Vanish\LICENSE-GPL3.txt" Link="LICENSE-GPL3.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+
   <!-- C++ DLL собираются заранее: msbuild windows\Native.proj -->
   <ItemGroup>
     <None Include="$(NativeBin)PhoneCamNative.dll;$(NativeBin)PhoneCamMF.dll" Link="%(Filename)%(Extension)"

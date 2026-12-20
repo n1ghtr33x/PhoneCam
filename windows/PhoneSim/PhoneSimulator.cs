@@ -31,6 +31,9 @@ public sealed class PhoneSimulator : IAsyncDisposable
         _accept = Task.Run(AcceptAsync);
     }
 
+    /// <summary>Ролик вместо тестовой картинки: свои кадры и звук.</summary>
+    public Clip? Clip { get; set; }
+
     public int Port { get; }
     public CameraSettings Settings => _settings;
     public ConcurrentQueue<ControlMessage> Received { get; } = new();
@@ -140,7 +143,8 @@ public sealed class PhoneSimulator : IAsyncDisposable
         byte[] sentSets = [];
         double phase = 0;
         bool audioConfigured = false;
-        long next = Stopwatch.GetTimestamp();
+        long next = Stopwatch.GetTimestamp(), started = next;
+        double audioSent = 0;
         try
         {
             while (!ct.IsCancellationRequested)
@@ -151,6 +155,7 @@ public sealed class PhoneSimulator : IAsyncDisposable
                     encoder?.Dispose();
                     var (w, h) = settings.Resolution switch { "4k" => (3840, 2160), "1080p" => (1920, 1080), _ => (1280, 720) };
                     if (settings.Orientation == "portrait") (w, h) = (h, w);
+                    if (Clip is not null) (w, h) = (Clip.Width, Clip.Height);
                     encoder = new TestEncoder(w, h, settings.Fps, settings.Fps * 2);
                     sentSets = [];
                     active = settings;
@@ -162,6 +167,8 @@ public sealed class PhoneSimulator : IAsyncDisposable
                     sentSets = [];
                 }
                 ulong captured = PhoneNow;
+                double position = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+                encoder.NextFrame = Clip?.FrameAt(position);
                 var (data, isKey) = encoder.Encode();
                 if (!encoder.ParameterSets.AsSpan().SequenceEqual(sentSets))
                 {
@@ -174,9 +181,13 @@ public sealed class PhoneSimulator : IAsyncDisposable
                 {
                     if (!audioConfigured) await send(PacketType.AudioConfig, 0, captured, new AudioConfig(1, 48000).Encode());
                     audioConfigured = true;
-                    await send(PacketType.AudioFrame, 0, captured, Tone(48000 / settings.Fps, ref phase));
+                    // Метка — время первого сэмпла; звук ролика отправляется до момента кадра.
+                    if (Clip is null) await send(PacketType.AudioFrame, 0, captured, Tone(48000 / settings.Fps, ref phase));
+                    else if (position > audioSent)
+                        await send(PacketType.AudioFrame, 0, captured - (ulong)((position - audioSent) * 1000), Clip.AudioBetween(audioSent, position));
                 }
 
+                audioSent = position;
                 next += Stopwatch.Frequency / settings.Fps;
                 var wait = Stopwatch.GetElapsedTime(Stopwatch.GetTimestamp(), next);
                 if (wait > TimeSpan.Zero) await Task.Delay(wait, ct);

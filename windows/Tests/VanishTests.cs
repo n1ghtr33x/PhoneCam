@@ -1,4 +1,3 @@
-using System.Numerics;
 using System.Runtime.InteropServices;
 using PhoneCam.Core.Audio;
 using PhoneCam.Core.Vanish;
@@ -6,73 +5,6 @@ using PhoneCam.Core.Video;
 using Xunit;
 
 namespace PhoneCam.Tests;
-
-public class GestureTests
-{
-    /// <summary>Кисть пальцами вверх; extended — какие пальцы выпрямлены, начиная с большого.</summary>
-    private static Hand MakeHand(params bool[] extended)
-    {
-        var p = new Vector2[21];
-        p[0] = new(0, 0);
-        float[] x = [-60, -30, -10, 12, 34];
-        for (int finger = 1; finger < 5; finger++)
-        {
-            var knuckle = new Vector2(x[finger], -100);
-            float spread = (finger - 2.5f) * 12;
-            int start = 1 + finger * 4;
-            p[start] = knuckle;
-            for (int joint = 1; joint < 4; joint++)
-                p[start + joint] = extended[finger]
-                    ? knuckle + new Vector2(spread, -35) * joint
-                    : knuckle + (joint == 1 ? new Vector2(0, -25) : new Vector2(4, 12 * joint));
-        }
-        for (int joint = 0; joint < 4; joint++)
-            p[1 + joint] = extended[0] ? new(-30 - 25 * joint, -25 - 18 * joint) : new(-30 + 10 * joint, -25 - 15 * joint);
-        return new Hand(p.Select(v => v + new Vector2(500, 500)).ToArray(), 1);
-    }
-
-    [Fact]
-    public void ClassifiesPoses()
-    {
-        Assert.Equal(Gesture.Victory, GestureRecognizer.Classify(MakeHand(false, true, true, false, false)));
-        Assert.Equal(Gesture.Palm, GestureRecognizer.Classify(MakeHand(true, true, true, true, true)));
-        Assert.Equal(Gesture.Fist, GestureRecognizer.Classify(MakeHand(false, false, false, false, false)));
-        Assert.Equal(Gesture.None, GestureRecognizer.Classify(MakeHand(false, true, false, false, false)));
-    }
-
-    [Fact]
-    public void FiresOncePerHold()
-    {
-        var recognizer = new GestureRecognizer();
-        Hand[] victory = [MakeHand(false, true, true, false, false)], none = [];
-        int Count(Hand[] hands, int from, int to) => Enumerable.Range(0, (to - from) / 33)
-            .Count(i => recognizer.Update(hands, Gesture.Victory, TimeSpan.FromMilliseconds(from + i * 33)));
-        Assert.Equal(0, Count(victory, 0, 300)); // случайный взмах
-        Assert.Equal(0, Count(none, 300, 800));
-        Assert.Equal(1, Count(victory, 800, 4000)); // держим долго — срабатывает один раз
-        Assert.Equal(0, Count(none, 4000, 4400)); // поза мигнула, руку не убирали
-        Assert.Equal(0, Count(victory, 4400, 6000));
-        Assert.Equal(0, Count(none, 6000, 7000));
-        Assert.Equal(1, Count(victory, 7000, 8000));
-    }
-
-    [Fact]
-    public void DetectsSnap()
-    {
-        var recognizer = new GestureRecognizer();
-        var contact = MakeHand(false, true, false, false, false);
-        contact.Points[4] = contact.Points[12] = new(495, 340);
-        var after = MakeHand(false, true, false, false, false);
-        after.Points[4] = new(440, 400);
-        after.Points[12] = new(505, 430);
-        Assert.False(recognizer.Update([contact], Gesture.Snap, TimeSpan.FromMilliseconds(0)));
-        Assert.True(recognizer.Update([after], Gesture.Snap, TimeSpan.FromMilliseconds(66)));
-        Assert.False(recognizer.Update([after], Gesture.Snap, TimeSpan.FromMilliseconds(99)));
-        // Медленное разжатие — не щелчок.
-        Assert.False(recognizer.Update([contact], Gesture.Snap, TimeSpan.FromMilliseconds(3000)));
-        Assert.False(recognizer.Update([after], Gesture.Snap, TimeSpan.FromMilliseconds(3800)));
-    }
-}
 
 public sealed unsafe class VanishEngineTests : IDisposable
 {
@@ -85,7 +17,7 @@ public sealed unsafe class VanishEngineTests : IDisposable
 
     public VanishEngineTests()
     {
-        _engine = new VanishEngine(() => _matting, () => _hands);
+        _engine = new VanishEngine(() => _matting, () => _hands, () => null);
         _engine.StatusChanged += s => _status = s;
     }
 
@@ -130,7 +62,7 @@ public sealed unsafe class VanishEngineTests : IDisposable
     [Fact]
     public void RemovesPersonAndBringsBack()
     {
-        _engine.Options = new VanishOptions { Enabled = true, Gesture = Gesture.Victory, DurationMs = 100, Effect = VanishEffect.Dissolve };
+        _engine.Options = new VanishOptions { Enabled = true, Mode = GestureMode.Meme, DurationMs = 100, Effect = VanishEffect.Dissolve };
         RunUntil(() => _status is { Ready: true, Coverage: > 0.7 }, 500, "первый фон");
         // Видимый человек: кадр проходит без копирования.
         Assert.True(_engine.Process(Draw(500)).Y == _pixels);
@@ -159,7 +91,7 @@ public sealed unsafe class VanishEngineTests : IDisposable
     [Fact]
     public void RemembersEmptyRoomOnRequest()
     {
-        _engine.Options = new VanishOptions { Enabled = true, Gesture = Gesture.None };
+        _engine.Options = new VanishOptions { Enabled = true, Mode = GestureMode.Off };
         var errors = new List<string>();
         _engine.Error += e => { lock (errors) errors.Add(e); };
         RunUntil(() => _status is { Ready: true, Coverage: > 0.5 }, 500, "запуск");
@@ -202,7 +134,7 @@ public sealed unsafe class VanishEngineTests : IDisposable
     [Fact]
     public void KeepsPersonHiddenWhenModelFails()
     {
-        _engine.Options = new VanishOptions { Enabled = true, Gesture = Gesture.None, DurationMs = 100 };
+        _engine.Options = new VanishOptions { Enabled = true, Mode = GestureMode.Off, DurationMs = 100 };
         RunUntil(() => _status is { Ready: true, Coverage: > 0.7 }, 100, "фон");
         _engine.Toggle();
         var hidden = DateTime.UtcNow;
@@ -237,16 +169,8 @@ public sealed unsafe class VanishEngineTests : IDisposable
     {
         public volatile bool Victory;
 
-        public IReadOnlyList<Hand> Track(in NativeFrame frame)
-        {
-            if (!Victory) return [];
-            var p = new Vector2[21];
-            p[0] = new(500, 500);
-            for (int i = 1; i < 21; i++) p[i] = new(500, 420); // большой, безымянный и мизинец согнуты
-            (p[5], p[6], p[7], p[8]) = (new(480, 400), new(470, 360), new(462, 330), new(455, 300));
-            (p[9], p[10], p[11], p[12]) = (new(505, 400), new(515, 360), new(523, 330), new(530, 300));
-            return [new Hand(p, 1)];
-        }
+        public IReadOnlyList<Hand> Track(in NativeFrame frame) =>
+            Victory ? [GestureTests.MakeHand(0.5f, [true, true, false, false], y: 0.9f)] : [];
 
         public void Dispose() { }
     }
@@ -273,6 +197,10 @@ public unsafe class ModelTests
             }
             using var hands = new HandTracker();
             Assert.Empty(hands.Track(frame));
+            // В Windows Server без Media Foundation распознавателя лиц может не быть.
+            FaceFinder? face = null;
+            try { face = new FaceFinder(); } catch (Exception e) when (e is System.Runtime.InteropServices.COMException or NotImplementedException or TypeLoadException) { }
+            using (face) Assert.Null(face?.Find(frame));
         }
     }
 }

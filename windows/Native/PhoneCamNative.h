@@ -60,3 +60,9 @@ PC_API int32_t PcVanishRender(void* vanish, const PcFrame* frame, const float* m
 // Вход нейросетей: RGB 0…1 через аффинное преобразование (выход → кадр), planar — CHW, иначе HWC.
 PC_API int32_t PcSampleRgb(const PcFrame* frame, const float* matrix, float* output, int32_t width, int32_t height,
                            int32_t planar);
+
+// Поиск лица средствами Windows. Вызывать из MTA-потока.
+PC_API int32_t PcFaceCreate(void** face);
+PC_API void PcFaceDestroy(void* face);
+// box — x, y, ширина, высота в долях кадра. S_OK — лицо найдено, S_FALSE — нет.
+PC_API int32_t PcFaceDetect(void* face, const PcFrame* frame, float* box);

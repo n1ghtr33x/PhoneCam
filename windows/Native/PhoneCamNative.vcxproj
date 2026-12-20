@@ -17,11 +17,12 @@
     </ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
-      <AdditionalDependencies>mfplat.lib;mfuuid.lib;mf.lib;wmcodecdspuuid.lib;d3d11.lib;ole32.lib;oleaut32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>mfplat.lib;mfuuid.lib;mf.lib;wmcodecdspuuid.lib;d3d11.lib;runtimeobject.lib;ole32.lib;oleaut32.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="Decoder.cpp" />
+    <ClCompile Include="Face.cpp" />
     <ClCompile Include="Processor.cpp" />
     <ClCompile Include="Vanish.cpp" />
     <ClInclude Include="Parallel.h" />

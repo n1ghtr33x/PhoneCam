@@ -5,9 +5,6 @@ using PhoneCam.Core.Video;
 
 namespace PhoneCam.Core.Vanish;
 
-/// <summary>21 точка кисти в пикселях кадра, нумерация MediaPipe.</summary>
-public sealed record Hand(Vector2[] Points, float Confidence);
-
 public interface IHandTracker : IDisposable
 {
     IReadOnlyList<Hand> Track(in NativeFrame frame);
@@ -20,7 +17,8 @@ public interface IHandTracker : IDisposable
 public sealed class HandTracker : IHandTracker
 {
     private const int PalmSize = 192, HandSize = 224, MaxHands = 2, SearchEvery = 6;
-    private const float PalmThreshold = 0.5f, HandThreshold = 0.6f;
+    // Как в vanish-cam: с порогом 0,5 теряется быстрая и смазанная рука, например во время щелчка.
+    private const float PalmThreshold = 0.3f, HandThreshold = 0.3f;
     /// <summary>Точки кисти, которые соответствуют семи точкам ладони.</summary>
     private static readonly int[] PalmPoints = [0, 5, 9, 13, 17, 1, 2];
     private static readonly Vector2[] Anchors = BuildAnchors();
@@ -30,8 +28,11 @@ public sealed class HandTracker : IHandTracker
     private readonly float[] _palmInput = new float[PalmSize * PalmSize * 3];
     private readonly float[] _handInput = new float[HandSize * HandSize * 3];
     private readonly OrtValue _palmValue, _handValue;
-    private List<Hand> _hands = [];
+    private List<Located> _hands = [];
     private int _frame, _region;
+
+    /// <summary>Кисть в пикселях кадра.</summary>
+    private sealed record Located(Vector2[] Points, Vector3[] World, float Confidence);
 
     public HandTracker()
     {
@@ -46,7 +47,7 @@ public sealed class HandTracker : IHandTracker
 
     public IReadOnlyList<Hand> Track(in NativeFrame frame)
     {
-        var found = new List<Hand>(MaxHands);
+        var found = new List<Located>(MaxHands);
         foreach (var hand in _hands)
             AddHand(found, Locate(frame, PalmPoints.Select(i => hand.Points[i]).ToArray()));
         if (found.Count == 0 || (found.Count < MaxHands && _frame % SearchEvery == 0))
@@ -56,10 +57,12 @@ public sealed class HandTracker : IHandTracker
         }
         _frame++;
         _hands = found;
-        return found;
+        var size = new Vector2(frame.Width, frame.Height);
+        float aspect = size.X / size.Y;
+        return found.Select(h => new Hand(h.Points.Select(p => p / size).ToArray(), h.World, aspect, h.Confidence)).ToList();
     }
 
-    private static void AddHand(List<Hand> hands, Hand? hand)
+    private static void AddHand(List<Located> hands, Located? hand)
     {
         if (hand is null) return;
         float size = Vector2.Distance(hand.Points[0], hand.Points[9]);
@@ -118,7 +121,7 @@ public sealed class HandTracker : IHandTracker
         return palms;
     }
 
-    private Hand? Locate(in NativeFrame frame, Vector2[] palm)
+    private Located? Locate(in NativeFrame frame, Vector2[] palm)
     {
         var up = palm[2] - palm[0]; // от запястья к основанию среднего пальца
         if (up.Length() < 4) return null;
@@ -140,7 +143,10 @@ public sealed class HandTracker : IHandTracker
         var points = new Vector2[21];
         for (int i = 0; i < points.Length; i++)
             points[i] = origin + right * (data[i * 3] * scale) + down * (data[i * 3 + 1] * scale);
-        return new Hand(points, confidence);
+        var meters = results[3].GetTensorDataAsSpan<float>();
+        var world = new Vector3[21];
+        for (int i = 0; i < world.Length; i++) world[i] = new Vector3(meters[i * 3], meters[i * 3 + 1], meters[i * 3 + 2]);
+        return new Located(points, world, confidence);
     }
 
     private static unsafe void Sample(in NativeFrame frame, ReadOnlySpan<float> matrix, float[] target, int size)

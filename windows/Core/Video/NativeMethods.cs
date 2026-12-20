@@ -66,5 +66,14 @@ internal static unsafe partial class NativeMethods
         int effect, float progress, uint seed, byte* output);
 
     [LibraryImport(Library)]
+    public static partial int PcFaceCreate(out nint face);
+
+    [LibraryImport(Library)]
+    public static partial void PcFaceDestroy(nint face);
+
+    [LibraryImport(Library)]
+    public static partial int PcFaceDetect(nint face, in NativeFrame frame, float* box);
+
+    [LibraryImport(Library)]
     public static partial int PcSampleRgb(in NativeFrame frame, float* matrix, float* output, int width, int height, int planar);
 }

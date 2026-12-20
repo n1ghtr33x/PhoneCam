@@ -114,7 +114,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             _pipeline.Options = options;
             Save(_settings with { Picture = options });
         };
-        Vanish.Changed += options => Save(_settings with { Vanish = options });
+        Vanish.Changed += options =>
+        {
+            Save(_settings with { Vanish = options });
+            RequestPhoneAudio();
+        };
         Vanish.Error += message => OnUi(() => Problem = message);
         _discovery.Changed += () => OnUi(RefreshTargets);
         _connection.StatusChanged += status =>
@@ -130,6 +134,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         {
             Camera.Welcome(m.Capabilities ?? new Capabilities(), m.ReadSettings() ?? new CameraSettings());
             ShowPhone(m.Status);
+            RequestPhoneAudio();
         });
         _connection.StateChanged += m => OnUi(() =>
         {
@@ -138,10 +143,14 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         });
         _connection.MediaReceived += packet =>
         {
-            if (packet.Type is PacketType.AudioConfig or PacketType.AudioFrame) _audio.Handle(packet);
+            if (packet.Type is PacketType.AudioConfig or PacketType.AudioFrame)
+            {
+                _audio.Handle(packet);
+                Vanish.HandlePhoneAudio(packet);
+            }
             else _pipeline.Enqueue(packet);
         };
-        _pipeline.AgeProvider = timestamp => _connection.Clock?.AgeMs(timestamp);
+        _pipeline.AgeProvider = Vanish.Engine.AgeProvider = timestamp => _connection.Clock?.AgeMs(timestamp);
         _pipeline.KeyframeNeeded += () => _connection.Send(new ControlMessage { Type = "keyframe" });
         _pipeline.Error += message => OnUi(() => Problem = message);
         _pipeline.StatsUpdated += stats => OnUi(() => ShowStats(stats));
@@ -155,6 +164,12 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             }
         });
         _audio.Error += message => OnUi(() => Problem = message);
+    }
+
+    /// <summary>Щелчок слушает микрофон телефона — включаем передачу звука.</summary>
+    private void RequestPhoneAudio()
+    {
+        if (IsConnected && Vanish.NeedsPhoneAudio && !Camera.Audio) Camera.Audio = true;
     }
 
     private void OnUi(Action action) => _dispatcher.BeginInvoke(action);
