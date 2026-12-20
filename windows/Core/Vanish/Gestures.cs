@@ -13,7 +13,7 @@ public sealed record FaceBox(float X, float Y, float Width, float Height);
 
 public enum HandPose { None, Victory, Fist, Open }
 
-/// <summary>Пороги из vanish-cam.</summary>
+/// <summary>Пороги из vanish-cam; SnapMove добавлен здесь.</summary>
 public sealed record GestureTuning
 {
     public double MemeHoldMs { get; init; } = 150;
@@ -26,6 +26,8 @@ public sealed record GestureTuning
     public double SnapSensitivity { get; init; } = 75;
     public double SnapTouch { get; init; } = 0.45;
     public double SnapLift { get; init; } = 0.6;
+    /// <summary>Рывок среднего пальца в длинах ладони: при удержании дрожание до 0,32, при щелчке — от 0,66.</summary>
+    public double SnapMove { get; init; } = 0.45;
     public double SnapWindowMs { get; init; } = 800;
     public double SnapReleaseMs { get; init; } = 300;
     public double SealGapMs { get; init; } = 3000;
@@ -173,33 +175,6 @@ public sealed class SealTracker(int hands, Func<GestureTuning> tuning)
         (_hits, _lastAt) = (0, now);
         if (++Step < Sequence.Length) return false;
         Step = 0;
-        return true;
-    }
-}
-
-/// <summary>
-/// Звук щелчка засчитывается, только если пальцы сдвинулись: сразу после него поза должна пропасть.
-/// Рука, просто застывшая в этой позе во время разговора, не срабатывает.
-/// </summary>
-public sealed class SnapGate
-{
-    private double? _at;
-
-    public bool Waiting => _at is not null;
-    public void Sound(double now) => _at = now;
-    public void Cancel() => _at = null;
-
-    /// <returns>true — щелчок, false — рука не двигалась, null — ещё ждём.</returns>
-    public bool? Update(int inPose, int need, double now, double releaseMs)
-    {
-        if (_at is not { } at || now < at) return null;
-        if (now > at + releaseMs)
-        {
-            _at = null;
-            return false;
-        }
-        if (inPose >= need) return null;
-        _at = null;
         return true;
     }
 }

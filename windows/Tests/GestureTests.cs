@@ -165,22 +165,6 @@ public class GestureTests
     }
 
     [Fact]
-    public void SnapGateNeedsMovingFingers()
-    {
-        var g = new SnapGate();
-        g.Sound(1000);
-        Assert.Null(g.Update(0, 1, 990, 300));
-        Assert.Null(g.Update(1, 1, 1030, 300));
-        Assert.True(g.Update(0, 1, 1060, 300));
-        g.Sound(2000);
-        Assert.Null(g.Update(1, 1, 2100, 300));
-        Assert.False(g.Update(1, 1, 2350, 300));
-        g.Sound(3000);
-        Assert.True(g.Update(1, 2, 3050, 300));
-        Assert.Null(g.Update(0, 1, 3100, 300));
-    }
-
-    [Fact]
     public void RecordedPoseMatchesAnywhere()
     {
         static Hand Map(Hand h, Func<Vector2, Vector2> f) => h with { Points = h.Points.Select(f).ToArray() };
@@ -267,30 +251,35 @@ public class GestureTests
         return s;
     }
 
-    private static List<double> Clicks(float[] sound, int rate, double sensitivity = 75, bool accept = true)
+    private static List<double> Clicks(float[] sound, int rate, double sensitivity = 75)
     {
         var found = new List<double>();
         var listener = new SnapListener();
         int chunk = rate / 100; // как у микрофона: порции по 10 мс
         for (int i = 0; i + chunk <= sound.Length; i += chunk)
-            listener.Process(sound.AsSpan(i, chunk), rate, (i + chunk) * 1000.0 / rate, sensitivity, (t, _) =>
-            {
-                found.Add(t);
-                return accept;
-            });
+            listener.Process(sound.AsSpan(i, chunk), rate, (i + chunk) * 1000.0 / rate, sensitivity, (t, _) => found.Add(t));
         return found;
     }
 
     [Theory, InlineData(48000), InlineData(44100), InlineData(16000)]
     public void HearsSharpClick(int rate)
     {
-        Assert.InRange(Assert.Single(Clicks(Sound(rate, 0.8), rate)), 500, 530);
+        Assert.InRange(Assert.Single(Clicks(Sound(rate, 0.8), rate)), 498, 506);
         Assert.Empty(Clicks(Sound(rate, 0), rate));
+    }
+
+    /// <summary>Согласная: 60 мс громкого шипения.</summary>
+    private static float[] Consonant()
+    {
+        var random = new Random(5);
+        return Enumerable.Range(0, 48000).Select(i => i is >= 24000 and < 26880
+            ? (float)((random.NextDouble() - 0.5) * 1.8 * Math.Sin(Math.PI * (i - 24000) / 2880)) : 0).ToArray();
     }
 
     [Fact]
     public void IgnoresLowThudsAndSteadyNoise()
     {
+        Assert.Empty(Clicks(Consonant(), 48000, sensitivity: 100));
         Assert.Empty(Clicks(Sound(48000, 0.5, clickHz: 120), 48000)); // удар по столу
         var random = new Random(1);
         var hiss = Enumerable.Range(0, 48000).Select(i => (float)((random.NextDouble() - 0.5) * Math.Min(1, i / 24000.0) * 0.6)).ToArray();
@@ -298,32 +287,41 @@ public class GestureTests
         Assert.Empty(Clicks(Sound(48000, 0.2), 48000, sensitivity: 0));
     }
 
-    private static bool RunSnap(GestureMode mode, Hand[] before, Hand[] after, bool sound)
+    private static bool RunSnap(GestureMode mode, Func<int, Hand[]> handsAt, float[] audio)
     {
         var controller = new GestureController();
         controller.Configure(mode, Tuning, []);
-        var audio = Sound(48000, sound ? 0.8 : 0);
         bool fired = false;
         for (int ms = 0; ms < 1000; ms += 10)
         {
-            // Звук приходит на 60 мс раньше кадров, как с микрофона ПК.
-            if (ms % 30 == 0 && ms >= 60) fired |= controller.Update(ms - 60 < 510 ? before : after, null, ms - 60, false);
+            // Кадры отстают на 60 мс: видео с телефона приходит позже звука с микрофона ПК.
+            if (ms % 30 == 0 && ms >= 60) fired |= controller.Update(handsAt(ms - 60), null, ms - 60, false);
             controller.Listen(audio.AsSpan(ms * 48, 480), 48000, ms + 10);
         }
         return fired;
     }
 
     [Fact]
-    public void SnapNeedsPoseSoundAndMovement()
+    public void SnapNeedsFingerFlickAndSharpSound()
     {
-        Hand pose = MakeHand(0.4f, V, thumbOnMiddle: true), other = MakeHand(0.7f, V, thumbOnMiddle: true), open = MakeHand(0.4f, Open);
-        Assert.True(RunSnap(GestureMode.Snap, [pose], [open], sound: true));
-        Assert.True(RunSnap(GestureMode.Snap, [pose], [], sound: true)); // рука смазалась
-        Assert.False(RunSnap(GestureMode.Snap, [pose], [open], sound: false));
-        Assert.False(RunSnap(GestureMode.Snap, [pose], [pose], sound: true)); // застыла во время разговора
-        Assert.False(RunSnap(GestureMode.Snap, [open], [], sound: true));
-        Assert.False(RunSnap(GestureMode.SnapTwoHands, [pose], [], sound: true));
-        Assert.True(RunSnap(GestureMode.SnapTwoHands, [pose, other], [open, other], sound: true));
+        Hand pose = MakeHand(0.4f, V, thumbOnMiddle: true), other = MakeHand(0.7f, V, thumbOnMiddle: true);
+        Hand snapped = MakeHand(0.4f, [true, false, false, false]); // средний палец ударил в ладонь
+        Hand thumbLost = MakeHand(0.4f, V); // поза мигнула: большой палец распознан в стороне
+        float[] click = Sound(48000, 0.8), silence = Sound(48000, 0), speech = Consonant();
+        Func<int, Hand[]> snap = ms => ms < 510 ? [pose] : [snapped];
+
+        Assert.True(RunSnap(GestureMode.Snap, snap, click));
+        Assert.False(RunSnap(GestureMode.Snap, snap, silence)); // щелчок без звука
+        Assert.False(RunSnap(GestureMode.Snap, snap, speech)); // движение под согласную
+        // Рука застыла в позе: ни речь, ни настоящий резкий звук её не включают.
+        Assert.False(RunSnap(GestureMode.Snap, _ => [pose], click));
+        Assert.False(RunSnap(GestureMode.Snap, _ => [pose], speech));
+        Assert.False(RunSnap(GestureMode.Snap, ms => ms / 30 % 4 == 0 ? [thumbLost] : [pose], click));
+        Assert.False(RunSnap(GestureMode.Snap, ms => ms < 510 ? [pose] : [], click)); // руку потеряли из виду
+        // Вся рука уехала в сторону, пальцы не двигались.
+        Assert.False(RunSnap(GestureMode.Snap, ms => [MakeHand(ms < 510 ? 0.4f : 0.55f, V, thumbOnMiddle: true)], click));
+        Assert.False(RunSnap(GestureMode.SnapTwoHands, snap, click));
+        Assert.True(RunSnap(GestureMode.SnapTwoHands, ms => ms < 510 ? [pose, other] : [snapped, other], click));
     }
 
     [Fact]

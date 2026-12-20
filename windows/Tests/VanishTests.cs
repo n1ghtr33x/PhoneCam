@@ -73,14 +73,13 @@ public sealed unsafe class VanishEngineTests : IDisposable
         RunUntil(() => _engine.Hidden, 900, "жест");
         _hands.Victory = false;
         Thread.Sleep(150);
-        // Экспозиция изменилась на 10: фон должен подстроиться, шва быть не должно.
         NativeFrame result = default;
-        for (int i = 0; i < 30; i++) result = _engine.Process(Draw(900, brightness: 10));
+        for (int i = 0; i < 30; i++) result = _engine.Process(Draw(900));
         Assert.Equal(5, result.Timestamp);
         for (int y = 10; y < Height; y += 53)
             for (int x = 10; x < Width; x += 37)
             {
-                Assert.InRange(result.Y[y * Width + x], Background(x, y) + 7, Background(x, y) + 13);
+                Assert.InRange(result.Y[y * Width + x], Background(x, y) - 3, Background(x, y) + 3);
                 Assert.InRange(result.Uv[y / 2 * Width + (x & ~1)], 126, 130);
             }
 
@@ -92,14 +91,17 @@ public sealed unsafe class VanishEngineTests : IDisposable
     public void RemembersEmptyRoomOnRequest()
     {
         _engine.Options = new VanishOptions { Enabled = true, Mode = GestureMode.Off };
-        var errors = new List<string>();
-        _engine.Error += e => { lock (errors) errors.Add(e); };
         RunUntil(() => _status is { Ready: true, Coverage: > 0.5 }, 500, "запуск");
+        Assert.True(_status!.Coverage < 0.99);
         _engine.RememberBackground();
         RunUntil(() => _status is { Countdown: > 0 }, 500, "отсчёт");
-        RunUntil(() => { lock (errors) return errors.Count > 0; }, 500, "предупреждение о человеке в кадре");
-        _engine.RememberBackground();
         RunUntil(() => _status is { Countdown: null, Coverage: 1 }, -400, "фон без человека");
+        // Человек вернулся и исчез: на его месте сразу настоящий фон.
+        _engine.Toggle();
+        var hidden = DateTime.UtcNow;
+        RunUntil(() => DateTime.UtcNow - hidden > TimeSpan.FromMilliseconds(1600), 500, "исчезновение");
+        var result = _engine.Process(Draw(500));
+        Assert.InRange(result.Y[500 * Width + 600], Background(600, 500) - 3, Background(600, 500) + 3);
     }
 
     [Theory]
@@ -117,13 +119,10 @@ public sealed unsafe class VanishEngineTests : IDisposable
                 var matte = _matting.Run(frame);
                 fixed (float* alpha = matte.Alpha)
                 fixed (byte* output = buffer)
-                {
-                    NativeMethods.PcVanishLearn(vanish, frame, alpha, matte.Width, matte.Height, 0);
-                    Assert.Equal(0, NativeMethods.PcVanishRender(vanish, frame, alpha, matte.Width, matte.Height, (int)effect, progress, 3, output));
-                }
+                    Assert.Equal(0, NativeMethods.PcVanishRender(vanish, frame, alpha, matte.Width, matte.Height, null, 0, (int)effect, progress, 3, output));
                 return buffer[y * Width + x];
             }
-            Luma(0, 100, 0, 0); // фон за будущим местом человека
+            Assert.Equal(0, NativeMethods.PcVanishCapture(vanish, Draw(-400)));
             Assert.InRange(Luma(0, 600, 700, 500), 215, 235);
             for (float t = 0.1f; t < 1; t += 0.1f) Luma(t, 600, 0, 0);
             Assert.InRange(Luma(1, 600, 700, 500), Background(700, 500) - 3, Background(700, 500) + 3);

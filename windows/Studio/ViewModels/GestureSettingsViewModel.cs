@@ -17,6 +17,7 @@ public sealed partial class TuningViewModel : ObservableObject
     [ObservableProperty] private double _snapSensitivity;
     [ObservableProperty] private double _snapTouch;
     [ObservableProperty] private double _snapLift;
+    [ObservableProperty] private double _snapMove;
     [ObservableProperty] private double _snapWindow;
     [ObservableProperty] private double _snapRelease;
     [ObservableProperty] private double _sealGap;
@@ -28,7 +29,7 @@ public sealed partial class TuningViewModel : ObservableObject
     public GestureTuning Tuning => new()
     {
         MemeHoldMs = MemeHold, MemeArrive = MemeArrive, MemeCooldownMs = MemeCooldown, ChestLine = ChestLine,
-        SnapSensitivity = SnapSensitivity, SnapTouch = SnapTouch, SnapLift = SnapLift, SnapWindowMs = SnapWindow,
+        SnapSensitivity = SnapSensitivity, SnapTouch = SnapTouch, SnapLift = SnapLift, SnapMove = SnapMove, SnapWindowMs = SnapWindow,
         SnapReleaseMs = SnapRelease, SealGapMs = SealGap,
     };
 
@@ -49,7 +50,7 @@ public sealed partial class TuningViewModel : ObservableObject
     {
         _loading = true;
         (MemeHold, MemeArrive, MemeCooldown, ChestLine) = (t.MemeHoldMs, t.MemeArrive, t.MemeCooldownMs, t.ChestLine);
-        (SnapSensitivity, SnapTouch, SnapLift) = (t.SnapSensitivity, t.SnapTouch, t.SnapLift);
+        (SnapSensitivity, SnapTouch, SnapLift, SnapMove) = (t.SnapSensitivity, t.SnapTouch, t.SnapLift, t.SnapMove);
         (SnapWindow, SnapRelease, SealGap) = (t.SnapWindowMs, t.SnapReleaseMs, t.SealGapMs);
         _loading = false;
     }

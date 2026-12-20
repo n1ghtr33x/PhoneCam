@@ -13,6 +13,9 @@
 
 namespace {
 
+// Память фона и маска удаления повторяют vanish-cam (https://github.com/serg2bil/vanish-cam, файлы ml.js и vanish.js),
+// Copyright Serhii Bilan, GPL-3.0: отступы, пороги, смешивание и заливка дыр. Текст лицензии — Core/Vanish/LICENSE-GPL3.txt.
+constexpr uint8_t kLearn = 20;  // LEARN = 0.08: ниже этого после расширения маски человека точно нет
 constexpr float kPi = 3.14159265f;
 
 enum Effect { kDissolve, kCut, kTeleport, kGlitch, kSmoke, kDust, kShatter, kEffectCount };
@@ -124,28 +127,42 @@ void Upscale(const Map& in, int width, int height, Map& out) {
 
 class Vanish {
 public:
-    void Reset() {
-        std::scoped_lock guard(lock_);
-        std::fill(known_.begin(), known_.end(), uint8_t(0));
-    }
-
-    // Запоминает фон там, где нет человека. Возвращает долю известного фона 0…1.
-    float Learn(const PcFrame& frame, const float* matte, int mw, int mh, bool everything) {
+    // Пустая комната: запоминает кадр целиком, как кнопка «Remember background» в vanish-cam.
+    void Capture(const PcFrame& frame) {
         std::scoped_lock guard(lock_);
         Prepare(frame.width, frame.height);
-        LoadMatte(matte, mw, mh, learnMap_);
-        Filter<true>(learnMap_, scratch_, std::max(2, mw / 80));
+        for (int y = 0; y < h_; ++y) memcpy(plate_.data() + size_t(y) * w_, frame.y + size_t(y) * frame.strideY, w_);
+        for (int y = 0; y < bh_; ++y) memcpy(PlateUv(0, y), frame.uv + size_t(y) * frame.strideUV, w_);
+        std::fill(known_.begin(), known_.end(), uint8_t(255));
+        view_ = plate_;
+    }
+
+    // Запоминает фон там, где человека точно нет, по схеме vanish-cam: с отступом от силуэта и рук в этой и прошлой
+    // маске, с мягким краем и смешиванием 50/50, чтобы одна ошибка маски не впечаталась. Возвращает долю известного.
+    float Learn(const PcFrame& frame, const float* matte, int mw, int mh, const float* hands, int handCount) {
+        std::scoped_lock guard(lock_);
+        Prepare(frame.width, frame.height);
+        LoadMatte(matte, mw, mh, grown_);
+        Filter<true>(grown_, scratch_, mw * 8 / 384);
+        if (previousLearn_.data.size() != grown_.data.size()) previousLearn_ = grown_;
+        learnMap_.Resize(mw, mh);
+        for (size_t i = 0; i < grown_.data.size(); ++i)
+            learnMap_.data[i] = std::max(grown_.data[i], previousLearn_.data[i]) < kLearn ? 255 : 0;
+        std::swap(previousLearn_, grown_);
+        PaintHands(learnMap_, hands, handCount, 1.8f, 0);
+        Filter<false>(learnMap_, scratch_, std::max(1, mw / 200));
         Upscale(learnMap_, bw_, bh_, learnMask_);
 
-        if (AdaptOrMoved(frame)) std::fill(known_.begin(), known_.end(), uint8_t(0));
         ParallelRows(bh_, [&](int begin, int end) {
             for (int by = begin; by < end; ++by)
                 for (int bx = 0; bx < bw_; ++bx) {
                     const size_t i = size_t(by) * bw_ + bx;
-                    if (!everything && learnMask_.data[i] > 5) continue;
-                    // Первый раз копируем, дальше усредняем: шум матрицы пропадает.
-                    const int weight = known_[i] ? 48 : 256;
-                    known_[i] = 1;
+                    const int source = learnMask_.data[i] / 2;  // globalAlpha 0.5
+                    if (!source) continue;
+                    // Обычное наложение «source-over» с учётом прозрачности накопленного фона.
+                    const int kept = known_[i] * (255 - source) / 255, total = source + kept;
+                    const int weight = source * 256 / total;
+                    known_[i] = uint8_t(std::min(total + (total >= 250 ? 5 : 0), 255));
                     for (int j = 0; j < 2; ++j) {
                         uint8_t* p = PlateY(bx, by) + j * w_;
                         const uint8_t* s = frame.y + size_t(by * 2 + j) * frame.strideY + bx * 2;
@@ -158,24 +175,30 @@ public:
                     p[1] = Mix(p[1], s[1], weight);
                 }
         });
-        const size_t count = size_t(std::count(known_.begin(), known_.end(), uint8_t(1)));
-        if (count < known_.size()) FillUnknown();
-        return float(count) / known_.size();
+        Fill();
+        return float(std::count_if(known_.begin(), known_.end(), [](uint8_t k) { return k > 127; })) / known_.size();
     }
 
-    void Render(const PcFrame& frame, const float* matte, int mw, int mh, int effect, float t, uint32_t seed, uint8_t* out) {
+    void Render(const PcFrame& frame, const float* matte, int mw, int mh, const float* hands, int handCount, int effect,
+                float t, uint32_t seed, uint8_t* out) {
         std::scoped_lock guard(lock_);
         Prepare(frame.width, frame.height);
-        LoadMatte(matte, mw, mh, matteMap_);
+        // Маска удаления: с запасом на волосы и края, вместе с прошлым кадром (быстрые движения) и с руками,
+        // которые сеть силуэта часто теряет.
+        LoadMatte(matte, mw, mh, grown_);
+        Filter<true>(grown_, scratch_, mw * 4 / 384);
+        if (previousHide_.data.size() != grown_.data.size()) previousHide_ = grown_;
+        matteMap_.Resize(mw, mh);
+        for (size_t i = 0; i < grown_.data.size(); ++i)
+            matteMap_.data[i] = uint8_t(std::min(255, std::max(grown_.data[i], previousHide_.data[i]) * 4));  // PERSON = 0.25
+        std::swap(previousHide_, grown_);
+        PaintHands(matteMap_, hands, handCount, 1.3f, 255);
+        Filter<false>(matteMap_, scratch_, std::max(1, mw / 200));
         if (t < 1) Upscale(matteMap_, w_, h_, alpha_);
-        // Удаляем с запасом: снаружи контура фон и так совпадает с запомненным, а каймы не остаётся.
-        Filter<true>(matteMap_, scratch_, std::max(2, mw / 160));
-        Filter<false>(matteMap_, scratch_, std::max(1, mw / 240));
         Upscale(matteMap_, bw_, bh_, remove_);
 
         source_ = &frame;
         out_ = out;
-        MatchExposure();
         RemovePerson();
         if (t >= 1) return;
         FindBounds();
@@ -206,162 +229,148 @@ private:
         bw_ = width / 2;
         bh_ = height / 2;
         plate_.assign(size_t(w_) * h_ * 3 / 2, 128);
+        view_ = plate_;
         known_.assign(size_t(bw_) * bh_, 0);
-        std::fill(std::begin(offset_), std::end(offset_), 0.f);
+        previousLearn_.data.clear();
+        previousHide_.data.clear();
     }
 
     static void LoadMatte(const float* matte, int mw, int mh, Map& map) {
         map.Resize(mw, mh);
         for (size_t i = 0; i < map.data.size(); ++i)
-            map.data[i] = uint8_t(std::clamp(matte[i] * 1.1f - 0.05f, 0.f, 1.f) * 255);
+            map.data[i] = uint8_t(std::clamp(matte[i], 0.f, 1.f) * 255);
     }
 
-    // Сравнивает запомненный фон с кадром. Общую разницу яркости и цвета (автоэкспозиция, баланс белого)
-    // добавляет ко всему фону, включая закрытую человеком часть. Возвращает true, если камеру сдвинули.
-    bool AdaptOrMoved(const PcFrame& frame) {
-        double sum[3] = {}, absolute = 0;
-        int count = 0;
-        const auto forSamples = [&](auto body) {
-            for (int by = 4; by < bh_; by += 9)
-                for (int bx = 4; bx < bw_; bx += 9) {
-                    const size_t i = size_t(by) * bw_ + bx;
-                    if (!known_[i] || learnMask_.data[i] > 5) continue;
-                    body(frame.y[size_t(by) * 2 * frame.strideY + bx * 2] - *PlateY(bx, by), bx, by);
-                }
-        };
-        forSamples([&](int difference, int bx, int by) {
-            const uint8_t* uv = frame.uv + size_t(by) * frame.strideUV + bx * 2;
-            sum[0] += difference;
-            sum[1] += uv[0] - PlateUv(bx, by)[0];
-            sum[2] += uv[1] - PlateUv(bx, by)[1];
-            ++count;
-        });
-        if (count <= 200) return false;
-        const double mean = sum[0] / count;
-        forSamples([&](int difference, int, int) { absolute += std::abs(difference - mean); });
-        if (absolute / count > 18) return true;
-
-        int shift[3];
-        for (int c = 0; c < 3; ++c) {
-            shift[c] = int(std::lround(sum[c] / count));
-            offset_[c] -= shift[c];
-        }
-        if (!shift[0] && !shift[1] && !shift[2]) return false;
-        ParallelRows(h_ * 3 / 2, [&](int begin, int end) {
-            for (int y = begin; y < end; ++y) {
-                uint8_t* row = plate_.data() + size_t(y) * w_;
-                const int even = y < h_ ? shift[0] : shift[1], odd = y < h_ ? shift[0] : shift[2];
-                for (int x = 0; x < w_; x += 2) {
-                    row[x] = uint8_t(std::clamp(row[x] + even, 0, 255));
-                    row[x + 1] = uint8_t(std::clamp(row[x + 1] + odd, 0, 255));
-                }
-            }
-        });
-        return false;
-    }
-    // Неизвестные места затягиваются цветом соседей: размыто, но без дыр.
-    void FillUnknown() {
-        constexpr int kCell = 8;
-        const int cw = (bw_ + kCell - 1) / kCell, ch = (bh_ + kCell - 1) / kCell;
-        std::vector<float> value(size_t(cw) * ch * 3, 0.f), next;
-        std::vector<uint8_t> fixed(size_t(cw) * ch, 0);
-        float mean[3] = {};
-        int fixedCount = 0;
-        for (int cy = 0; cy < ch; ++cy)
-            for (int cx = 0; cx < cw; ++cx) {
-                float sum[3] = {};
-                int count = 0;
-                for (int by = cy * kCell; by < std::min(bh_, (cy + 1) * kCell); ++by)
-                    for (int bx = cx * kCell; bx < std::min(bw_, (cx + 1) * kCell); ++bx) {
-                        if (!known_[size_t(by) * bw_ + bx]) continue;
-                        sum[0] += *PlateY(bx, by);
-                        sum[1] += PlateUv(bx, by)[0];
-                        sum[2] += PlateUv(bx, by)[1];
-                        ++count;
+    // Кисти толстыми линиями по суставам и залитой ладонью; scale — толщина в длинах ладони.
+    static void PaintHands(Map& map, const float* points, int count, float scale, uint8_t value) {
+        static constexpr int kBones[][2] = {{0, 1}, {1, 2}, {2, 3}, {3, 4}, {0, 5}, {5, 6}, {6, 7}, {7, 8}, {9, 10}, {10, 11}, {11, 12},
+                                            {13, 14}, {14, 15}, {15, 16}, {0, 17}, {17, 18}, {18, 19}, {19, 20},
+                                            // ладонь: линии внутри неё при такой толщине заливают её целиком
+                                            {5, 9}, {9, 13}, {13, 17}, {0, 9}, {0, 13}, {1, 5}};
+        for (int hand = 0; hand < count; ++hand) {
+            const float* p = points + size_t(hand) * 42;
+            const auto x = [&](int i) { return p[i * 2] * map.width; };
+            const auto y = [&](int i) { return p[i * 2 + 1] * map.height; };
+            const float radius = scale * std::hypot(x(0) - x(9), y(0) - y(9)) / 2;
+            for (const auto& bone : kBones) {
+                const float ax = x(bone[0]), ay = y(bone[0]), dx = x(bone[1]) - ax, dy = y(bone[1]) - ay;
+                const float length = std::max(dx * dx + dy * dy, 1e-3f);
+                const int left = std::max(0, int(std::min(ax, ax + dx) - radius)), right = std::min(map.width - 1, int(std::max(ax, ax + dx) + radius) + 1);
+                const int top = std::max(0, int(std::min(ay, ay + dy) - radius)), bottom = std::min(map.height - 1, int(std::max(ay, ay + dy) + radius) + 1);
+                for (int py = top; py <= bottom; ++py)
+                    for (int px = left; px <= right; ++px) {
+                        const float k = std::clamp(((px - ax) * dx + (py - ay) * dy) / length, 0.f, 1.f);
+                        const float ex = px - ax - dx * k, ey = py - ay - dy * k;
+                        if (ex * ex + ey * ey <= radius * radius) map.data[size_t(py) * map.width + px] = value;
                     }
-                if (!count) continue;
-                const size_t cell = size_t(cy) * cw + cx;
-                fixed[cell] = 1;
-                ++fixedCount;
-                for (int c = 0; c < 3; ++c) mean[c] += value[cell * 3 + c] = sum[c] / count;
             }
-        if (!fixedCount) return;
-        for (size_t cell = 0; cell < fixed.size(); ++cell)
-            if (!fixed[cell])
-                for (int c = 0; c < 3; ++c) value[cell * 3 + c] = mean[c] / fixedCount;
-        for (int iteration = 0; iteration < 120; ++iteration) {
-            next = value;
-            for (int cy = 0; cy < ch; ++cy)
-                for (int cx = 0; cx < cw; ++cx) {
-                    const size_t cell = size_t(cy) * cw + cx;
-                    if (fixed[cell]) continue;
-                    const size_t l = cx ? cell - 1 : cell, r = cx + 1 < cw ? cell + 1 : cell;
-                    const size_t u = cy ? cell - cw : cell, d = cy + 1 < ch ? cell + cw : cell;
-                    for (int c = 0; c < 3; ++c)
-                        next[cell * 3 + c] = (value[l * 3 + c] + value[r * 3 + c] + value[u * 3 + c] + value[d * 3 + c]) / 4;
-                }
-            value.swap(next);
         }
+    }
+
+    struct Level {
+        int width, height;
+        std::vector<float> data;  // Y, U, V, умноженные на прозрачность, и сама прозрачность
+    };
+
+    // Ни разу не виденные места: фон уменьшается ступенями, и каждая подкладывается под более подробную.
+    // Дыры получают цвет соседей. Результат — view_, из него берётся фон при удалении.
+    void Fill() {
+        view_ = plate_;
+        if (std::all_of(known_.begin(), known_.end(), [](uint8_t k) { return k == 255; })) return;
+        std::vector<Level> levels;
+        Level first{std::max(1, w_ >> 3), std::max(1, h_ >> 3), {}};
+        first.data.assign(size_t(first.width) * first.height * 4, 0.f);
+        ParallelRows(first.height, [&](int begin, int end) {
+            for (int y = begin; y < end; ++y)
+                for (int x = 0; x < first.width; ++x) {
+                    const int x0 = x * bw_ / first.width, x1 = std::max(x0 + 1, (x + 1) * bw_ / first.width);
+                    const int y0 = y * bh_ / first.height, y1 = std::max(y0 + 1, (y + 1) * bh_ / first.height);
+                    float* cell = &first.data[(size_t(y) * first.width + x) * 4];
+                    for (int by = y0; by < y1; ++by)
+                        for (int bx = x0; bx < x1; ++bx) {
+                            const float a = known_[size_t(by) * bw_ + bx] / 255.f;
+                            cell[0] += *PlateY(bx, by) * a;
+                            cell[1] += PlateUv(bx, by)[0] * a;
+                            cell[2] += PlateUv(bx, by)[1] * a;
+                            cell[3] += a;
+                        }
+                    for (int c = 0; c < 4; ++c) cell[c] /= float((x1 - x0) * (y1 - y0));
+                }
+        });
+        levels.push_back(std::move(first));
+        while (levels.size() < 6) {
+            const Level& p = levels.back();
+            Level next{std::max(1, p.width / 2), std::max(1, p.height / 2), {}};
+            next.data.assign(size_t(next.width) * next.height * 4, 0.f);
+            for (int y = 0; y < next.height; ++y)
+                for (int x = 0; x < next.width; ++x)
+                    for (int k = 0; k < 4; ++k) {
+                        const int sx = std::min(x * 2 + (k & 1), p.width - 1), sy = std::min(y * 2 + (k >> 1), p.height - 1);
+                        for (int c = 0; c < 4; ++c)
+                            next.data[(size_t(y) * next.width + x) * 4 + c] += p.data[(size_t(sy) * p.width + sx) * 4 + c] / 4;
+                    }
+            levels.push_back(std::move(next));
+        }
+        for (int k = int(levels.size()) - 2; k >= 0; --k) {
+            Level& fine = levels[k];
+            for (int y = 0; y < fine.height; ++y)
+                for (int x = 0; x < fine.width; ++x) {
+                    float* cell = &fine.data[(size_t(y) * fine.width + x) * 4];
+                    float under[4];
+                    SampleLevel(levels[k + 1], (x + 0.5f) / fine.width, (y + 0.5f) / fine.height, under);
+                    const float gap = 1 - cell[3];
+                    for (int c = 0; c < 4; ++c) cell[c] += under[c] * gap;
+                    // Полупрозрачные места доводятся до непрозрачных, цвет не меняется.
+                    if (cell[3] > 1e-4f) {
+                        const float solid = 1 - std::pow(1 - std::min(cell[3], 1.f), 16.f);
+                        for (int c = 0; c < 3; ++c) cell[c] *= solid / cell[3];
+                        cell[3] = solid;
+                    }
+                }
+        }
+        const Level& filled = levels[0];
         ParallelRows(bh_, [&](int begin, int end) {
             for (int by = begin; by < end; ++by)
                 for (int bx = 0; bx < bw_; ++bx) {
-                    if (known_[size_t(by) * bw_ + bx]) continue;
-                    const float sx = std::clamp((bx + 0.5f) / kCell - 0.5f, 0.f, float(cw - 1));
-                    const float sy = std::clamp((by + 0.5f) / kCell - 0.5f, 0.f, float(ch - 1));
-                    const int x0 = int(sx), y0 = int(sy), x1 = std::min(x0 + 1, cw - 1), y1 = std::min(y0 + 1, ch - 1);
-                    const auto at = [&](int c) {
-                        const auto v = [&](int x, int y) { return value[(size_t(y) * cw + x) * 3 + c]; };
-                        return uint8_t(std::lerp(std::lerp(v(x0, y0), v(x1, y0), sx - x0),
-                                                 std::lerp(v(x0, y1), v(x1, y1), sx - x0), sy - y0));
-                    };
-                    const uint8_t y = at(0);
-                    uint8_t* p = PlateY(bx, by);
-                    p[0] = p[1] = p[w_] = p[w_ + 1] = y;
-                    PlateUv(bx, by)[0] = at(1);
-                    PlateUv(bx, by)[1] = at(2);
+                    const int known = known_[size_t(by) * bw_ + bx];
+                    if (known == 255) continue;
+                    float under[4];
+                    SampleLevel(filled, (bx + 0.5f) / bw_, (by + 0.5f) / bh_, under);
+                    if (under[3] < 1e-3f) continue;
+                    const int weight = known + (known >> 7);
+                    uint8_t* luma = view_.data() + size_t(by) * 2 * w_ + bx * 2;
+                    for (uint8_t* p : {luma, luma + 1, luma + w_, luma + w_ + 1}) *p = Mix(int(under[0] / under[3]), *p, weight);
+                    uint8_t* uv = view_.data() + size_t(w_) * h_ + size_t(by) * w_ + bx * 2;
+                    uv[0] = Mix(int(under[1] / under[3]), uv[0], weight);
+                    uv[1] = Mix(int(under[2] / under[3]), uv[1], weight);
                 }
         });
     }
 
-    // Автоэкспозиция меняет яркость после запоминания фона: подстраиваем фон под текущий кадр.
-    void MatchExposure() {
-        float sum[3] = {};
-        int count = 0;
-        for (int by = 2; by < bh_; by += 7)
-            for (int bx = 2; bx < bw_; bx += 7) {
-                if (remove_.data[size_t(by) * bw_ + bx] || !known_[size_t(by) * bw_ + bx]) continue;
-                const uint8_t* uv = source_->uv + size_t(by) * source_->strideUV + bx * 2;
-                sum[0] += float(source_->y[size_t(by) * 2 * source_->strideY + bx * 2] - *PlateY(bx, by));
-                sum[1] += float(uv[0] - PlateUv(bx, by)[0]);
-                sum[2] += float(uv[1] - PlateUv(bx, by)[1]);
-                ++count;
-            }
-        for (int c = 0; c < 3; ++c) {
-            const float target = count > 100 ? std::clamp(sum[c] / count, -24.f, 24.f) : 0.f;
-            offset_[c] += (target - offset_[c]) * 0.3f;
-        }
+    static void SampleLevel(const Level& level, float u, float v, float* out) {
+        const float x = std::clamp(u * level.width - 0.5f, 0.f, float(level.width - 1));
+        const float y = std::clamp(v * level.height - 0.5f, 0.f, float(level.height - 1));
+        const int x0 = int(x), y0 = int(y), x1 = std::min(x0 + 1, level.width - 1), y1 = std::min(y0 + 1, level.height - 1);
+        const auto at = [&](int cx, int cy, int c) { return level.data[(size_t(cy) * level.width + cx) * 4 + c]; };
+        for (int c = 0; c < 4; ++c)
+            out[c] = std::lerp(std::lerp(at(x0, y0, c), at(x1, y0, c), x - x0), std::lerp(at(x0, y1, c), at(x1, y1, c), x - x0), y - y0);
     }
 
     void RemovePerson() {
-        const int oy = int(std::lround(offset_[0])), ou = int(std::lround(offset_[1])), ov = int(std::lround(offset_[2]));
         ParallelRows(bh_, [&](int begin, int end) {
             for (int y = begin * 2; y < end * 2; ++y) {
                 const uint8_t* s = source_->y + size_t(y) * source_->strideY;
-                const uint8_t* p = plate_.data() + size_t(y) * w_;
+                const uint8_t* p = view_.data() + size_t(y) * w_;
                 const uint8_t* m = remove_.data.data() + size_t(y / 2) * bw_;
                 uint8_t* o = out_ + size_t(y) * w_;
-                for (int x = 0; x < w_; ++x) o[x] = Mix(s[x], std::clamp(p[x] + oy, 16, 235), m[x >> 1] + (m[x >> 1] >> 7));
+                for (int x = 0; x < w_; ++x) o[x] = Mix(s[x], p[x], m[x >> 1] + (m[x >> 1] >> 7));
             }
             for (int by = begin; by < end; ++by) {
                 const uint8_t* s = source_->uv + size_t(by) * source_->strideUV;
-                const uint8_t* p = PlateUv(0, by);
+                const uint8_t* p = view_.data() + size_t(w_) * h_ + size_t(by) * w_;
                 const uint8_t* m = remove_.data.data() + size_t(by) * bw_;
                 uint8_t* o = OutUv(0, by);
-                for (int x = 0; x < w_; x += 2) {
-                    const int weight = m[x >> 1] + (m[x >> 1] >> 7);
-                    o[x] = Mix(s[x], std::clamp(p[x] + ou, 16, 240), weight);
-                    o[x + 1] = Mix(s[x + 1], std::clamp(p[x + 1] + ov, 16, 240), weight);
-                }
+                for (int x = 0; x < w_; ++x) o[x] = Mix(s[x], p[x], m[x >> 1] + (m[x >> 1] >> 7));
             }
         });
     }
@@ -555,10 +564,10 @@ private:
 
     std::mutex lock_;
     int w_ = 0, h_ = 0, bw_ = 0, bh_ = 0;
-    std::vector<uint8_t> plate_, known_;
+    std::vector<uint8_t> plate_, view_;  // что запомнили и то же с заполненными дырами
+    std::vector<uint8_t> known_;         // насколько блок 2x2 известен, 0…255
     std::vector<int> owner_;
-    Map learnMap_, learnMask_, matteMap_, alpha_, remove_, scratch_;
-    float offset_[3] = {};
+    Map learnMap_, learnMask_, matteMap_, alpha_, remove_, scratch_, grown_, previousLearn_, previousHide_;
     int left_ = 0, right_ = 0, top_ = 0, bottom_ = 0;
     const PcFrame* source_ = nullptr;
     uint8_t* out_ = nullptr;
@@ -583,19 +592,24 @@ void ReadRgb(const PcFrame& f, int x, int y, float* rgb) {
 
 PC_API void* PcVanishCreate() { return new (std::nothrow) Vanish(); }
 PC_API void PcVanishDestroy(void* vanish) { delete static_cast<Vanish*>(vanish); }
-PC_API void PcVanishReset(void* vanish) {
-    if (vanish) static_cast<Vanish*>(vanish)->Reset();
+PC_API int32_t PcVanishCapture(void* vanish, const PcFrame* frame) {
+    if (!vanish || !Valid(frame)) return E_INVALIDARG;
+    static_cast<Vanish*>(vanish)->Capture(*frame);
+    return S_OK;
 }
 
-PC_API float PcVanishLearn(void* vanish, const PcFrame* frame, const float* matte, int32_t mw, int32_t mh, int32_t everything) {
-    if (!vanish || !Valid(frame) || !matte || mw < 16 || mh < 16) return -1;
-    return static_cast<Vanish*>(vanish)->Learn(*frame, matte, mw, mh, everything != 0);
+PC_API float PcVanishLearn(void* vanish, const PcFrame* frame, const float* matte, int32_t mw, int32_t mh, const float* hands,
+                           int32_t handCount) {
+    if (!vanish || !Valid(frame) || !matte || mw < 16 || mh < 16 || handCount < 0 || (handCount && !hands)) return -1;
+    return static_cast<Vanish*>(vanish)->Learn(*frame, matte, mw, mh, hands, handCount);
 }
 
-PC_API int32_t PcVanishRender(void* vanish, const PcFrame* frame, const float* matte, int32_t mw, int32_t mh, int32_t effect,
-                              float progress, uint32_t seed, uint8_t* output) {
-    if (!vanish || !Valid(frame) || !matte || mw < 16 || mh < 16 || !output || effect < 0 || effect >= kEffectCount) return E_INVALIDARG;
-    static_cast<Vanish*>(vanish)->Render(*frame, matte, mw, mh, effect, std::clamp(progress, 0.f, 1.f), seed, output);
+PC_API int32_t PcVanishRender(void* vanish, const PcFrame* frame, const float* matte, int32_t mw, int32_t mh, const float* hands,
+                              int32_t handCount, int32_t effect, float progress, uint32_t seed, uint8_t* output) {
+    if (!vanish || !Valid(frame) || !matte || mw < 16 || mh < 16 || handCount < 0 || (handCount && !hands) || !output || effect < 0 ||
+        effect >= kEffectCount)
+        return E_INVALIDARG;
+    static_cast<Vanish*>(vanish)->Render(*frame, matte, mw, mh, hands, handCount, effect, std::clamp(progress, 0.f, 1.f), seed, output);
     return S_OK;
 }
 

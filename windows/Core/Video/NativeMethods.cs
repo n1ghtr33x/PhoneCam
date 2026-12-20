@@ -56,14 +56,15 @@ internal static unsafe partial class NativeMethods
     public static partial void PcVanishDestroy(nint vanish);
 
     [LibraryImport(Library)]
-    public static partial void PcVanishReset(nint vanish);
+    public static partial int PcVanishCapture(nint vanish, in NativeFrame frame);
 
     [LibraryImport(Library)]
-    public static partial float PcVanishLearn(nint vanish, in NativeFrame frame, float* matte, int width, int height, int everything);
+    public static partial float PcVanishLearn(nint vanish, in NativeFrame frame, float* matte, int width, int height,
+        float* hands, int handCount);
 
     [LibraryImport(Library)]
     public static partial int PcVanishRender(nint vanish, in NativeFrame frame, float* matte, int width, int height,
-        int effect, float progress, uint seed, byte* output);
+        float* hands, int handCount, int effect, float progress, uint seed, byte* output);
 
     [LibraryImport(Library)]
     public static partial int PcFaceCreate(out nint face);

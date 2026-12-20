@@ -10,7 +10,9 @@ public sealed class GestureController
     private readonly object _lock = new();
     private readonly HoldTracker _meme;
     private readonly SealTracker _seals, _sealsOneHand;
-    private readonly SnapGate _gate = new();
+    /// <summary>Насколько движение пальцев может опередить звук: часы микрофона и камеры сходятся не идеально.</summary>
+    private const double MotionLeadMs = 150;
+    private readonly SnapMotion _motion = new();
     private readonly SnapListener _listener = new();
 
     private GestureMode _mode;
@@ -18,7 +20,8 @@ public sealed class GestureController
     private IReadOnlyList<RecordedGesture> _gestures = [];
     private List<(RecordedGesture Gesture, Func<IReadOnlyList<Hand>, FaceBox?, double, bool> Update)> _custom = [];
     private int _oneHits, _twoHits;
-    private double _oneAt = -1e9, _twoAt = -1e9, _noteUntil;
+    private double _oneAt = -1e9, _twoAt = -1e9, _movedAt = -1e9, _firedAt = -1e9, _noteUntil;
+    private double? _soundAt;
     private string _note = "", _progress = "", _pose = "";
 
     public GestureController()
@@ -48,7 +51,8 @@ public sealed class GestureController
                 _meme.Reset();
                 _seals.Reset();
                 _sealsOneHand.Reset();
-                _gate.Cancel();
+                _motion.Reset();
+                _soundAt = null;
                 (_note, _progress) = ("", "");
             }
             if (gestures.SequenceEqual(_gestures)) return;
@@ -111,18 +115,42 @@ public sealed class GestureController
         return result;
     }
 
+    /// <summary>
+    /// Щелчок — это поза, короткий звук и рывок среднего пальца рядом с ним. Звук может прийти и раньше, и позже
+    /// кадра с движением, поэтому оба события ждут друг друга.
+    /// </summary>
     private bool UpdateSnap(IReadOnlyList<Hand> hands, double now)
     {
-        // Две проверки подряд: позу на одном кадре не засчитываем. Время позы потом проверяет звук.
+        // Две проверки подряд: позу на одном кадре не засчитываем.
         int count = hands.Count(h => Poses.IsSnap(h, _tuning));
         _oneHits = count >= 1 ? _oneHits + 1 : 0;
         _twoHits = count >= 2 ? _twoHits + 1 : 0;
         if (_oneHits >= 2) _oneAt = now;
         if (_twoHits >= 2) _twoAt = now;
-        var result = _gate.Update(count, _mode == GestureMode.SnapTwoHands ? 2 : 1, now, _tuning.SnapReleaseMs);
-        if (result is { } fired) Note(fired ? "щелчок засчитан" : "звук есть, но пальцы не сдвинулись", now);
+        if (_motion.Update(hands, now, _tuning)) _movedAt = now;
+
+        bool fired = false;
+        if (_soundAt is { } sound)
+        {
+            if (_movedAt >= sound - MotionLeadMs && _movedAt <= sound + _tuning.SnapReleaseMs)
+            {
+                _soundAt = null;
+                // Щелчок длится несколько кадров: второй раз он не считается.
+                fired = now - _firedAt > 800;
+                if (fired)
+                {
+                    _firedAt = now;
+                    Note("щелчок засчитан", now);
+                }
+            }
+            else if (now > sound + _tuning.SnapReleaseMs)
+            {
+                _soundAt = null;
+                Note("звук есть, но пальцы не щёлкнули", now);
+            }
+        }
         _progress = now < _noteUntil ? _note : "";
-        return result == true;
+        return fired;
     }
 
     /// <summary>Звук с микрофона: моно, −1…1.</summary>
@@ -136,8 +164,7 @@ public sealed class GestureController
                 bool two = _mode == GestureMode.SnapTwoHands;
                 bool handSeen = now - (two ? _twoAt : _oneAt) < _tuning.SnapWindowMs;
                 Note($"звук {peak:F2}, " + (handSeen ? "рука в позе ✓" : two ? "нужны обе руки в позе щелчка" : "рука не в позе щелчка"), now);
-                if (handSeen) _gate.Sound(now); // окончательно решают следующие кадры
-                return handSeen;
+                if (handSeen) _soundAt = now; // окончательно решает движение пальцев
             });
         }
     }

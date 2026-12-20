@@ -42,6 +42,10 @@ public sealed unsafe class VanishEngine : IDisposable
     private const int MaxSide = 1920;
     private const double RecordDelayMs = 3000, RecordMs = 1500, FaceIntervalMs = 100;
     private static readonly TimeSpan RememberDelay = TimeSpan.FromSeconds(5);
+    /// <summary>Фон учится непрерывно, но видеокарту не стоит занимать на каждом кадре.</summary>
+    private static readonly TimeSpan LearnInterval = TimeSpan.FromMilliseconds(60);
+    /// <summary>Первые маски пропускаются: сеть и экспозиция камеры ещё устанавливаются.</summary>
+    private const int WarmUpMasks = 30;
 
     private readonly Func<IMatting> _createMatting;
     private readonly Func<IHandTracker> _createHands;
@@ -70,7 +74,9 @@ public sealed unsafe class VanishEngine : IDisposable
     private volatile float _coverage;
     private double _matteMs;
     private uint _seed = 1;
-    private int _frames;
+    private int _frames, _masks;
+    /// <summary>Кисти последнего кадра: их закрашивают в масках, сеть силуэта поднятую руку часто теряет.</summary>
+    private volatile float[] _handPoints = [];
     private bool _hasOutput;
 
     public VanishEngine() : this(() => new MattingModel(allowGpu: true), () => new HandTracker(), CreateFaceFinder) { }
@@ -188,9 +194,11 @@ public sealed unsafe class VanishEngine : IDisposable
                 fixed (float* alpha = matte.Alpha)
                 {
                     // Человек двигается и открывает новые части фона.
-                    if (_frames++ % 6 == 0) _coverage = NativeMethods.PcVanishLearn(_native, source, alpha, matte.Width, matte.Height, 0);
+                    if (_frames++ % 3 == 0) Learn(source, matte);
+                    var hands = _handPoints;
+                    fixed (float* points = hands)
                     Marshal.ThrowExceptionForHR(NativeMethods.PcVanishRender(_native, source, alpha, matte.Width, matte.Height,
-                        (int)options.Effect, _progress, _seed, _output.Pointer));
+                        points, hands.Length / 42, (int)options.Effect, _progress, _seed, _output.Pointer));
                 }
             }
             _hasOutput = true;
@@ -217,6 +225,17 @@ public sealed unsafe class VanishEngine : IDisposable
         };
         Marshal.ThrowExceptionForHR(NativeMethods.PcProcessFrame(frame, layout, _work.Pointer, width, height));
         return _work.Frame(frame.Timestamp);
+    }
+
+    /// <summary>Вызывать под _mattingLock: маска живёт до следующего запуска сети.</summary>
+    private void Learn(in NativeFrame frame, Matte matte)
+    {
+        if (_masks < WarmUpMasks) _masks++;
+        if (_masks < WarmUpMasks || Interlocked.Read(ref _rememberAt) != 0) return;
+        var hands = _handPoints;
+        fixed (float* alpha = matte.Alpha)
+        fixed (float* points = hands)
+            _coverage = NativeMethods.PcVanishLearn(_native, frame, alpha, matte.Width, matte.Height, points, hands.Length / 42);
     }
 
     private Matte RunMatting(in NativeFrame frame)
@@ -264,27 +283,20 @@ public sealed unsafe class VanishEngine : IDisposable
         WatchHands(frame, options);
 
         long remember = Interlocked.Read(ref _rememberAt);
-        bool rememberNow = remember != 0 && now.Ticks >= remember;
-        // Пока человек виден, маска нужна только для фона, хватает нескольких раз в секунду.
-        if (rememberNow || (!_hidden && now - _lastLearn > TimeSpan.FromMilliseconds(120)))
+        if (remember != 0)
+        {
+            // До снимка фон не учится. Снимок берёт кадр целиком: к этому моменту в нём никого быть не должно.
+            if (now.Ticks >= remember)
+            {
+                Interlocked.Exchange(ref _rememberAt, 0);
+                Marshal.ThrowExceptionForHR(NativeMethods.PcVanishCapture(_native, frame));
+                _coverage = 1;
+            }
+        }
+        else if (!_hidden && now - _lastLearn >= LearnInterval)
         {
             _lastLearn = now;
-            lock (_mattingLock)
-            {
-                var matte = RunMatting(frame);
-                if (rememberNow)
-                {
-                    Interlocked.Exchange(ref _rememberAt, 0);
-                    if (matte.Alpha.Count(a => a > 0.5f) > matte.Alpha.Length / 200)
-                    {
-                        rememberNow = false;
-                        Error?.Invoke("Фон не запомнен: в кадре ещё кто-то есть");
-                    }
-                    else NativeMethods.PcVanishReset(_native);
-                }
-                fixed (float* alpha = matte.Alpha)
-                    _coverage = NativeMethods.PcVanishLearn(_native, frame, alpha, matte.Width, matte.Height, rememberNow ? 1 : 0);
-            }
+            lock (_mattingLock) Learn(frame, RunMatting(frame));
         }
         ReportStatus(force: false);
     }
@@ -293,10 +305,9 @@ public sealed unsafe class VanishEngine : IDisposable
     {
         double? record;
         lock (_recordLock) record = _recordStart;
-        if (options.Mode == GestureMode.Off && record is null) return;
-
         double time = _backgroundTime;
         var hands = _hands!.Track(frame);
+        _handPoints = hands.SelectMany(h => h.Points).SelectMany(p => new[] { p.X, p.Y }).ToArray();
         if (_faceFinder is { } finder && (record is not null || _gestures.NeedsFace) && time - _lastFace >= FaceIntervalMs)
         {
             _lastFace = time;

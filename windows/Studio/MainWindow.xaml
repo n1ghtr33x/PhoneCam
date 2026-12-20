@@ -274,6 +274,7 @@
                                     <StackPanel Visibility="{Binding IsSnap, Converter={StaticResource BoolToVisibility}}">
                                         <local:LabeledSlider Label="Большой палец у среднего, не дальше" Format="{}{0:F2}" Minimum="0.1" Maximum="1" Step="0.01" Value="{Binding Tuning.SnapTouch}" />
                                         <local:LabeledSlider Label="Средний палец поднят, не меньше" Format="{}{0:F2}" Minimum="0" Maximum="1.5" Step="0.01" Value="{Binding Tuning.SnapLift}" />
+                                        <local:LabeledSlider Label="Рывок пальца, не меньше" Format="{}{0:F2} ладони" Minimum="0.35" Maximum="1" Step="0.01" Value="{Binding Tuning.SnapMove}" />
                                         <local:LabeledSlider Label="Поза до звука, не раньше чем за" Format="{}{0:F0} мс" Minimum="200" Maximum="2000" Step="50" Value="{Binding Tuning.SnapWindow}" />
                                         <local:LabeledSlider Label="Пальцы сдвинутся после звука за" Format="{}{0:F0} мс" Minimum="100" Maximum="1000" Step="50" Value="{Binding Tuning.SnapRelease}" />
                                     </StackPanel>
