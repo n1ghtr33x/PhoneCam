@@ -126,18 +126,8 @@ public sealed class ConnectionManager(DeviceDiscovery discovery, string clientId
         finally
         {
             _current = null;
-            if (ct.IsCancellationRequested) await SayGoodbyeAsync(connection).ConfigureAwait(false);
+            if (ct.IsCancellationRequested) await connection.SayGoodbyeAsync().ConfigureAwait(false);
         }
-    }
-
-    private static async Task SayGoodbyeAsync(PhoneConnection connection)
-    {
-        try
-        {
-            using var timeout = new CancellationTokenSource(300);
-            await connection.SendAsync(new ControlMessage { Type = "bye" }, timeout.Token).ConfigureAwait(false);
-        }
-        catch (Exception e) when (e is IOException or ObjectDisposedException or OperationCanceledException) { }
     }
 
     private async Task<(Stream Stream, bool IsUsb)> OpenAsync(ConnectionTarget target, CancellationToken ct)

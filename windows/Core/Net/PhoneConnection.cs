@@ -127,6 +127,20 @@ public sealed class PhoneConnection(Stream stream, string clientId, string clien
         finally { _writeLock.Release(); }
     }
 
+    /// <summary>Прощается и ждёт, пока телефон закроет соединение. Вызывать после завершения RunAsync.</summary>
+    public async Task SayGoodbyeAsync()
+    {
+        try
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromMilliseconds(500));
+            await SendAsync(new ControlMessage { Type = "bye" }, timeout.Token).ConfigureAwait(false);
+            // Если закрыть сокет с непрочитанным видео, Windows отправит RST и телефон потеряет bye.
+            var buffer = new byte[65536];
+            while (await stream.ReadAsync(buffer, timeout.Token).ConfigureAwait(false) > 0) { }
+        }
+        catch (Exception e) when (e is IOException or ObjectDisposedException or OperationCanceledException) { }
+    }
+
     public ValueTask DisposeAsync() => stream.DisposeAsync();
 }
 

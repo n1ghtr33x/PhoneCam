@@ -1,5 +1,4 @@
 using System.Net;
-using System.Runtime.InteropServices;
 using PhoneCam.Core.Discovery;
 using PhoneCam.Core.Net;
 using PhoneCam.Core.Protocol;
@@ -148,9 +147,9 @@ public unsafe class DecoderTests
     {
         IVideoDecoder decoder;
         try { decoder = DecoderFactory.Candidates(kind)[0](); }
-        catch (Exception e) when (kind != DecoderKind.FFmpeg && e is COMException or NotImplementedException)
+        catch (Exception) when (kind == DecoderKind.Hardware)
         {
-            return; // на сборочных серверах нет видеокарты, а в Windows Server — Media Foundation
+            return; // на сборочных серверах нет видеокарты; код ошибки зависит от драйвера
         }
         using (decoder)
         using (var encoder = new TestEncoder(1920, 1080, 30))
