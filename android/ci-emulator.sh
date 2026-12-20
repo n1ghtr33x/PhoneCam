@@ -10,7 +10,8 @@ adb logcat -d > emulator-out/logcat.txt
 # am instrument всегда возвращает 0, поэтому результат читаем из вывода.
 if ! grep -q '^OK (' emulator-out/tests.txt; then
   echo "::group::logcat"
-  grep -E 'PhoneCam|AndroidRuntime|TestRunner|CameraService|MediaCodec' emulator-out/logcat.txt | tail -150
+  grep -E ' (PhoneCam|CameraService|Camera3-Device|MediaCodec|CCodec|ACodec|TestRunner|ActivityManager)' emulator-out/logcat.txt \
+    | grep -E 'phonecam|PhoneCam|Error|error|fail|CCodec|started:|finished:' | grep -v 'TestRunner: .at ' | tail -90
   echo "::endgroup::"
   exit 1
 fi
