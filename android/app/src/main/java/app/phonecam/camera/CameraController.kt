@@ -114,12 +114,12 @@ class CameraController(context: Context, private val listener: Listener) {
         thread.quitSafely()
     }
 
-    private val endFocus = Runnable {
+    private val endFocus: Runnable = Runnable {
         trigger(CameraMetadata.CONTROL_AF_TRIGGER_CANCEL)
         repeat()
     }
 
-    private val retry = Runnable { if (wanted && device == null) openDevice() }
+    private val retry: Runnable = Runnable { if (wanted && device == null) openDevice() }
 
     @SuppressLint("MissingPermission") // разрешение проверяет движок
     private fun openDevice() {
@@ -251,11 +251,11 @@ class CameraController(context: Context, private val listener: Listener) {
         }
     }
 
-    private fun repeat() = guarded { session ->
+    private fun repeat(): Unit = guarded { session ->
         request()?.let { session.setRepeatingRequest(it.build(), null, handler) }
     }
 
-    private fun trigger(value: Int) = guarded { session ->
+    private fun trigger(value: Int): Unit = guarded { session ->
         if (value == CameraMetadata.CONTROL_AF_TRIGGER_CANCEL && !settings.afLock) {
             handler.removeCallbacks(endFocus)
         }
