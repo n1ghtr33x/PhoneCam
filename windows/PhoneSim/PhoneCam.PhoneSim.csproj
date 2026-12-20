@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>PhoneSim</AssemblyName>
+    <RootNamespace>PhoneCam.PhoneSim</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Core\PhoneCam.Core.csproj" />
+  </ItemGroup>
+
+</Project>

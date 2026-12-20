@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <RootNamespace>PhoneCam.Core</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="FFmpeg.AutoGen" Version="7.1.1" />
+    <PackageReference Include="NAudio.Wasapi" Version="2.2.1" />
+    <PackageReference Include="Sdcb.FFmpeg.runtime.windows-x64" Version="7.1.0" />
+    <PackageReference Include="System.Threading.AccessControl" Version="8.0.0" />
+  </ItemGroup>
+
+  <!-- C++ DLL собираются заранее: msbuild windows\Native.proj -->
+  <ItemGroup>
+    <None Include="$(NativeBin)PhoneCamNative.dll;$(NativeBin)PhoneCamMF.dll" Link="%(Filename)%(Extension)"
+          CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <Target Name="CheckNative" BeforeTargets="BeforeBuild">
+    <Error Condition="!Exists('$(NativeBin)PhoneCamNative.dll')"
+           Text="Сначала соберите C++ части: msbuild windows\Native.proj" />
+  </Target>
+
+</Project>

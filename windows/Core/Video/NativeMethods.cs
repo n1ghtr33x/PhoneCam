@@ -1,0 +1,51 @@
+using System.Runtime.InteropServices;
+
+namespace PhoneCam.Core.Video;
+
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct NativeFrame
+{
+    public byte* Y;
+    public byte* Uv;
+    public int StrideY;
+    public int StrideUv;
+    public int Width;
+    public int Height;
+    public long Timestamp;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public struct ProcessOptions
+{
+    public double SrcX, SrcY, SrcWidth, SrcHeight;
+    public int DstX, DstY, DstWidth, DstHeight;
+    public int FlipHorizontal;
+    public int FlipVertical;
+    public double Brightness;
+    public double Contrast;
+    public double Saturation;
+}
+
+/// <summary>PhoneCamNative.dll, см. windows/Native/PhoneCamNative.h.</summary>
+internal static unsafe partial class NativeMethods
+{
+    private const string Library = "PhoneCamNative.dll";
+
+    [LibraryImport(Library)]
+    public static partial int PcDecoderCreate(int useHardware, out nint decoder);
+
+    [LibraryImport(Library)]
+    public static partial void PcDecoderDestroy(nint decoder);
+
+    [LibraryImport(Library)]
+    public static partial int PcDecoderFeed(nint decoder, byte* data, int length, long timestamp);
+
+    [LibraryImport(Library)]
+    public static partial int PcDecoderReceive(nint decoder, out NativeFrame frame);
+
+    [LibraryImport(Library)]
+    public static partial int PcProcessFrame(in NativeFrame source, in ProcessOptions options, byte* output, int width, int height);
+
+    [LibraryImport(Library)]
+    public static partial int PcConvertToBgra(byte* nv12, int width, int height, byte* bgra, int bgraWidth, int bgraHeight, int bgraStride);
+}
