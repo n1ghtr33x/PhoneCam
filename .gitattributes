@@ -1,0 +1,6 @@
+* text=auto
+*.swift text eol=lf
+*.yml text eol=lf
+*.bin binary
+*.png binary
+*.ico binary

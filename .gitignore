@@ -1,0 +1,14 @@
+.tools/
+.vs/
+bin/
+obj/
+build/
+out/
+publish/
+dist/
+*.user
+*.ipa
+*.xcodeproj/
+DerivedData/
+.DS_Store
+TestResults/

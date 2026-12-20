@@ -1,0 +1,105 @@
+name: iOS
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+    paths: ["ios/**", ".github/workflows/ios.yml"]
+  pull_request:
+    paths: ["ios/**", ".github/workflows/ios.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+defaults:
+  run:
+    working-directory: ios
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select latest stable Xcode
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+
+      - name: Generate project
+        run: |
+          brew install xcodegen
+          xcodegen generate
+
+      - name: Set version from tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: sed -i '' "s/MARKETING_VERSION = .*;/MARKETING_VERSION = ${GITHUB_REF_NAME#v};/" PhoneCam.xcodeproj/project.pbxproj
+
+      - name: Archive without signing
+        run: |
+          set -o pipefail
+          xcodebuild archive -project PhoneCam.xcodeproj -scheme PhoneCam -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' \
+            -archivePath build/PhoneCam.xcarchive \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" | xcbeautify --renderer github-actions
+
+      - name: Package unsigned .ipa
+        run: |
+          mkdir Payload
+          cp -R build/PhoneCam.xcarchive/Products/Applications/PhoneCam.app Payload/
+          zip -qry PhoneCam-unsigned.ipa Payload
+          test -f Payload/PhoneCam.app/PhoneCam
+          plutil -p Payload/PhoneCam.app/Info.plist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PhoneCam-unsigned-ipa
+          path: ios/PhoneCam-unsigned.ipa
+          if-no-files-found: error
+
+  test:
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+
+      - name: Generate project
+        run: |
+          brew install xcodegen
+          xcodegen generate
+
+      - name: Run tests in the simulator
+        run: |
+          set -o pipefail
+          id=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          runtimes = json.load(sys.stdin)["devices"]
+          phones = [d["udid"] for name in sorted(runtimes) if "iOS" in name for d in runtimes[name] if d["name"].startswith("iPhone")]
+          print(phones[-1])')
+          xcodebuild test -project PhoneCam.xcodeproj -scheme PhoneCam \
+            -destination "id=$id" CODE_SIGNING_ALLOWED=NO | xcbeautify --renderer github-actions
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build, test]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: PhoneCam-unsigned-ipa
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: PhoneCam-unsigned.ipa
+          generate_release_notes: true

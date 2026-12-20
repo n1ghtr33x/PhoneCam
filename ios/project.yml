@@ -1,0 +1,75 @@
+name: PhoneCam
+options:
+  bundleIdPrefix: app.phonecam
+  deploymentTarget:
+    iOS: "16.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "1.0.0"
+    CURRENT_PROJECT_VERSION: "1"
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+    GCC_TREAT_WARNINGS_AS_ERRORS: NO
+targets:
+  PhoneCam:
+    type: application
+    platform: iOS
+    sources:
+      - path: PhoneCam
+    info:
+      path: PhoneCam/Info.plist
+      properties:
+        CFBundleDisplayName: PhoneCam
+        CFBundleDevelopmentRegion: ru
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        LSRequiresIPhoneOS: true
+        UILaunchScreen: {}
+        UIRequiresFullScreen: true
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        NSCameraUsageDescription: Камера нужна, чтобы передавать изображение на компьютер.
+        NSMicrophoneUsageDescription: Микрофон нужен, если вы включите передачу звука на компьютер.
+        NSLocalNetworkUsageDescription: Локальная сеть нужна, чтобы компьютер нашёл телефон и получил видео.
+        NSBonjourServices:
+          - _phonecam._tcp
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.phonecam.ios
+        PRODUCT_NAME: PhoneCam
+        TARGETED_DEVICE_FAMILY: "1,2"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+  PhoneCamTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: PhoneCamTests
+    dependencies:
+      - target: PhoneCam
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: app.phonecam.ios.tests
+schemes:
+  PhoneCam:
+    build:
+      targets:
+        PhoneCam: all
+        PhoneCamTests: [test]
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - PhoneCamTests
+    archive:
+      config: Release
