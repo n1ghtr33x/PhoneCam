@@ -1,0 +1,53 @@
+name: Release
+
+# Тег v1.2.3 собирает все три приложения и публикует их одним релизом.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  ios:
+    uses: ./.github/workflows/ios.yml
+  android:
+    uses: ./.github/workflows/android.yml
+  windows:
+    uses: ./.github/workflows/windows.yml
+
+  release:
+    needs: [ios, android, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          name: PhoneCam-unsigned-ipa
+          path: files
+      - uses: actions/download-artifact@v5
+        with:
+          name: PhoneCam-apk
+          path: files
+      - uses: actions/download-artifact@v5
+        with:
+          name: PhoneCam-setup
+          path: files
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test -s files/PhoneCam-setup.exe && test -s files/PhoneCam.apk && test -s files/PhoneCam-unsigned.ipa
+          cat > notes.md <<'EOF'
+          | Файл | Куда ставить |
+          |---|---|
+          | `PhoneCam-setup.exe` | Windows 10 (1809+) и 11, x64 |
+          | `PhoneCam.apk` | Android 8.0 и новее: откройте файл на телефоне и разрешите установку |
+          | `PhoneCam-unsigned.ipa` | iPhone и iPad с iOS 16+: через Sideloadly или AltStore |
+
+          Подробная инструкция — в README.
+          EOF
+          gh release create "$GITHUB_REF_NAME" files/* --repo "$GITHUB_REPOSITORY" --title "PhoneCam ${GITHUB_REF_NAME#v}" \
+            --notes-file notes.md --generate-notes

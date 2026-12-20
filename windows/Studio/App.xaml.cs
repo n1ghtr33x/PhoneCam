@@ -12,6 +12,7 @@ public partial class App
     private Mutex? _singleInstance;
     private EventWaitHandle? _activate;
     private MainViewModel? _model;
+    private TrayIcon? _tray;
 
     protected override void OnStartup(StartupEventArgs e)
     {
@@ -45,17 +46,23 @@ public partial class App
         _model = new MainViewModel(Dispatcher);
         var window = new MainWindow(_model);
         MainWindow = window;
+        _tray = new TrayIcon(_model, window.Restore, () =>
+        {
+            window.Exiting = true;
+            window.Close();
+            Shutdown(); // спрятанное окно само приложение не завершает
+        });
+        window.HiddenToTray += _tray.ExplainHiding;
+        // При выходе из Windows и обновлении окно должно закрыться, а не спрятаться.
+        SessionEnding += (_, _) => window.Exiting = true;
         window.Show();
         _model.Start();
-        ThreadPool.RegisterWaitForSingleObject(_activate, (_, _) => Dispatcher.BeginInvoke(() =>
-        {
-            if (window.WindowState == WindowState.Minimized) window.WindowState = WindowState.Normal;
-            window.Activate();
-        }), null, Timeout.Infinite, executeOnlyOnce: false);
+        ThreadPool.RegisterWaitForSingleObject(_activate, (_, _) => Dispatcher.BeginInvoke(window.Restore), null, Timeout.Infinite, executeOnlyOnce: false);
     }
 
     protected override void OnExit(ExitEventArgs e)
     {
+        _tray?.Dispose();
         _model?.Dispose();
         _singleInstance?.Dispose();
         base.OnExit(e);

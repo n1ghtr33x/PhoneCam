@@ -3,6 +3,7 @@
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
     <AssemblyName>PhoneCamStudio</AssemblyName>
     <RootNamespace>PhoneCam.Studio</RootNamespace>
     <ApplicationIcon>phonecam.ico</ApplicationIcon>
@@ -15,6 +16,9 @@
     <PackageReference Include="WPF-UI" Version="4.0.3" />
     <ProjectReference Include="..\Core\PhoneCam.Core.csproj" />
     <Resource Include="phonecam.ico" />
+    <!-- Windows Forms нужен только для значка в трее, его имена не должны мешать WPF. -->
+    <Using Remove="System.Windows.Forms" />
+    <Using Remove="System.Drawing" />
   </ItemGroup>
 
   <!-- Декодеру нужны только avcodec и его зависимости, остальной FFmpeg и отладочный DirectML раздувают установщик. -->

@@ -17,7 +17,7 @@ namespace PhoneCam.Studio.ViewModels;
 public sealed partial class MainViewModel : ObservableObject, IDisposable
 {
     private readonly Dispatcher _dispatcher;
-    private readonly DeviceDiscovery _discovery = new(new UsbmuxClient());
+    private readonly DeviceDiscovery _discovery = new(new UsbmuxClient(), new AdbClient());
     private readonly ConnectionManager _connection;
     private readonly VideoPipeline _pipeline;
     private readonly SharedFrameWriter? _writer;
@@ -50,6 +50,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         _pipeline.Vanish = Vanish.Engine;
         _manualAddress = _settings.ManualAddress;
         _decoder = _settings.Decoder;
+        _minimizeToTray = _settings.MinimizeToTray;
+        _closeToTray = _settings.CloseToTray;
         _saveTimer = new DispatcherTimer(TimeSpan.FromSeconds(1), DispatcherPriority.Background, (_, _) =>
         {
             _saveTimer!.Stop();
@@ -91,6 +93,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     [ObservableProperty] private DecoderKind _decoder;
     [ObservableProperty] private IReadOnlyList<Choice<string>> _audioOutputs = [];
     [ObservableProperty] private string _audioOutput = "";
+    [ObservableProperty] private bool _minimizeToTray;
+    [ObservableProperty] private bool _closeToTray;
 
     public Brush StatusColor => IsConnected ? Brushes.LimeGreen : Brushes.Orange;
     public bool IsManual => SelectedTarget?.Kind == TargetKind.Manual;
@@ -215,6 +219,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         UsbServiceMissing = !known.UsbServiceAvailable;
         var list = new List<Choice<ConnectionTarget>> { new(ConnectionTarget.Auto, "Автоматически: USB, затем Wi-Fi") };
         list.AddRange(known.Usb.Select(d => new Choice<ConnectionTarget>(new(TargetKind.Usb, d.Udid), $"USB · iPhone …{d.Udid[^Math.Min(6, d.Udid.Length)..]}")));
+        list.AddRange(known.Android.Select(s => new Choice<ConnectionTarget>(new(TargetKind.Android, s), $"USB · Android {s}")));
         list.AddRange(known.Wifi.Select(d => new Choice<ConnectionTarget>(new(TargetKind.Wifi, d.Id), $"Wi-Fi · {d.Name} ({d.Address})")));
         list.Add(new(new(TargetKind.Manual), "По IP-адресу…"));
 
@@ -222,7 +227,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         var selected = SelectedTarget ?? _settings.Target;
         if (selected.Kind == TargetKind.Manual) selected = new(TargetKind.Manual);
         if (list.All(c => c.Value != selected))
-            list.Insert(1, new(selected, selected.Kind == TargetKind.Usb ? "USB · телефон не подключён" : "Wi-Fi · телефон не найден"));
+            list.Insert(1, new(selected, selected.Kind is TargetKind.Usb or TargetKind.Android ? "USB · телефон не подключён" : "Wi-Fi · телефон не найден"));
         _updatingTargets = true;
         Targets = list;
         SelectedTarget = selected;
@@ -291,6 +296,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         _pipeline.DecoderKind = value;
         Save(_settings with { Decoder = value });
     }
+
+    partial void OnMinimizeToTrayChanged(bool value) => Save(_settings with { MinimizeToTray = value });
+
+    partial void OnCloseToTrayChanged(bool value) => Save(_settings with { CloseToTray = value });
 
     [RelayCommand]
     private void RefreshAudioOutputs()

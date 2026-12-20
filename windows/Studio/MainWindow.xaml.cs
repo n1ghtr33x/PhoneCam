@@ -22,7 +22,47 @@ public partial class MainWindow
         _model = model;
         DataContext = model;
         InitializeComponent();
-        StateChanged += (_, _) => _model.PreviewEnabled = WindowState != WindowState.Minimized;
+        StateChanged += (_, _) =>
+        {
+            _model.PreviewEnabled = WindowState != WindowState.Minimized;
+            // Если спрятать окно прямо здесь, WPF закончит сворачивание и покажет его снова.
+            if (WindowState == WindowState.Minimized && _model.MinimizeToTray)
+                Dispatcher.BeginInvoke(() =>
+                {
+                    if (WindowState == WindowState.Minimized) HideToTray();
+                });
+        };
+    }
+
+    /// <summary>Окно спрятано в трей.</summary>
+    public event Action? HiddenToTray;
+
+    /// <summary>Настоящий выход: закрытие больше не прячет окно.</summary>
+    public bool Exiting { get; set; }
+
+    public void Restore()
+    {
+        Show();
+        if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+        _model.PreviewEnabled = true;
+        Activate();
+    }
+
+    private void HideToTray()
+    {
+        _model.PreviewEnabled = false;
+        Hide();
+        HiddenToTray?.Invoke();
+    }
+
+    protected override void OnClosing(System.ComponentModel.CancelEventArgs e)
+    {
+        if (!Exiting && _model.CloseToTray)
+        {
+            e.Cancel = true;
+            HideToTray();
+        }
+        base.OnClosing(e);
     }
 
     /// <summary>Alt+Shift+H работает и тогда, когда открыто окно звонка.</summary>

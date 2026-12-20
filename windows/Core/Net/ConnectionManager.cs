@@ -3,7 +3,7 @@ using PhoneCam.Core.Protocol;
 
 namespace PhoneCam.Core.Net;
 
-public enum TargetKind { Auto, Usb, Wifi, Manual }
+public enum TargetKind { Auto, Usb, Wifi, Manual, Android }
 
 /// <summary>Что выбрал пользователь. Адрес уточняется при каждой попытке: IP и номер USB меняются.</summary>
 public sealed record ConnectionTarget(TargetKind Kind, string Key = "", int Port = ProtocolInfo.Port)
@@ -139,6 +139,9 @@ public sealed class ConnectionManager(DeviceDiscovery discovery, string clientId
                 var device = known.Usb.FirstOrDefault(d => d.Udid == target.Key)
                              ?? throw new IOException("Подключите телефон кабелем и разблокируйте его");
                 return (await OpenUsbAsync(device.DeviceId, ct).ConfigureAwait(false), true);
+            case TargetKind.Android:
+                if (!known.Android.Contains(target.Key)) throw new IOException("Подключите телефон кабелем и включите отладку по USB");
+                return (await OpenAdbAsync(target.Key, ct).ConfigureAwait(false), true);
             case TargetKind.Wifi:
                 var phone = known.Wifi.FirstOrDefault(d => d.Id == target.Key)
                             ?? throw new IOException("Телефон не найден в сети. Откройте приложение PhoneCam");
@@ -150,6 +153,11 @@ public sealed class ConnectionManager(DeviceDiscovery discovery, string clientId
                 foreach (var candidate in known.Usb)
                 {
                     try { return (await OpenUsbAsync(candidate.DeviceId, ct).ConfigureAwait(false), true); }
+                    catch (Exception e) when (e is IOException or SocketException) { usbError = e; }
+                }
+                foreach (var serial in known.Android)
+                {
+                    try { return (await OpenAdbAsync(serial, ct).ConfigureAwait(false), true); }
                     catch (Exception e) when (e is IOException or SocketException) { usbError = e; }
                 }
                 // Незнакомых телефонов в сети может быть несколько, сами выбираем только единственный.
@@ -169,6 +177,14 @@ public sealed class ConnectionManager(DeviceDiscovery discovery, string clientId
         {
             throw new IOException("Служба Apple Mobile Device не отвечает");
         }
+    }
+
+    private async Task<Stream> OpenAdbAsync(string serial, CancellationToken ct)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(TimeSpan.FromSeconds(5));
+        try { return await discovery.Adb.ConnectAsync(serial, ProtocolInfo.Port, timeout.Token).ConfigureAwait(false); }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { throw new IOException("Служба adb не отвечает"); }
     }
 
     private static async Task<Stream> OpenTcpAsync(string host, int port, CancellationToken ct)

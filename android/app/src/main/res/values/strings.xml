@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">PhoneCam</string>
+    <string name="channel_name">Передача видео</string>
+    <string name="notification_title">PhoneCam передаёт видео</string>
+    <string name="notification_waiting">PhoneCam ждёт компьютер</string>
+    <string name="notification_stop">Остановить</string>
+</resources>

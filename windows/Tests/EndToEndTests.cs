@@ -17,7 +17,8 @@ public sealed class EndToEndTests : IAsyncLifetime
 {
     private readonly string _path = Path.Combine(Path.GetTempPath(), $"phonecam-{Guid.NewGuid():N}", "frames.bin");
     private readonly PhoneSimulator _phone = new(IPAddress.Loopback, 0);
-    private readonly DeviceDiscovery _discovery = new(new UsbmuxClient(new IPEndPoint(IPAddress.Loopback, 1)));
+    private static readonly AdbClient NoAdb = new(new IPEndPoint(IPAddress.Loopback, 1), () => null);
+    private readonly DeviceDiscovery _discovery = new(new UsbmuxClient(new IPEndPoint(IPAddress.Loopback, 1)), NoAdb);
     private readonly ConcurrentQueue<LinkStatus> _statuses = new();
     private readonly ConcurrentQueue<PipelineStats> _stats = new();
     private SharedFrameWriter _writer = null!;
@@ -124,7 +125,7 @@ public sealed class EndToEndTests : IAsyncLifetime
     public async Task ConnectsThroughUsbmux()
     {
         await using var usbmuxd = new FakeUsbmuxd(_phone.Port);
-        using var discovery = new DeviceDiscovery(new UsbmuxClient(usbmuxd.Endpoint));
+        using var discovery = new DeviceDiscovery(new UsbmuxClient(usbmuxd.Endpoint), NoAdb);
         discovery.Start();
         await Until(() => discovery.Snapshot.Usb.Count == 1, "телефон в списке USB");
         Assert.Equal(new UsbDevice(7, "00008110-TEST"), discovery.Snapshot.Usb[0]);
@@ -134,6 +135,23 @@ public sealed class EndToEndTests : IAsyncLifetime
         await Until(() => Read().Frame > 10, "кадры по USB");
         Assert.Contains(_statuses, s => s is { State: LinkState.Connected, IsUsb: true });
         Assert.Equal(ProtocolInfo.Port, usbmuxd.RequestedPort);
+    }
+
+    [Fact]
+    public async Task ConnectsAndroidThroughAdb()
+    {
+        await using var server = new FakeAdb(_phone.Port);
+        using var discovery = new DeviceDiscovery(new UsbmuxClient(new IPEndPoint(IPAddress.Loopback, 1)), new AdbClient(server.Endpoint, () => null));
+        discovery.Start();
+        await Until(() => discovery.Snapshot.Android.Count == 1, "телефон в списке adb");
+        Assert.Equal("R58M123", discovery.Snapshot.Android[0]); // неразрешённый и беспроводной пропущены
+
+        await using var manager = Create(discovery);
+        manager.Connect(ConnectionTarget.Auto);
+        await Until(() => Read().Frame > 10, "кадры через adb");
+        Assert.Contains(_statuses, s => s is { State: LinkState.Connected, IsUsb: true });
+        Assert.Contains("host:transport:R58M123", server.Commands);
+        Assert.Contains($"tcp:{ProtocolInfo.Port}", server.Commands);
     }
 
     [Fact]
@@ -187,6 +205,72 @@ public sealed class EndToEndTests : IAsyncLifetime
         for (var start = DateTime.UtcNow; DateTime.UtcNow - start < TimeSpan.FromSeconds(20); await Task.Delay(20))
             if (condition()) return;
         Assert.Fail($"Не дождались: {what}");
+    }
+
+    /// <summary>Сервер adb: список устройств и туннель к симулятору.</summary>
+    private sealed class FakeAdb : IAsyncDisposable
+    {
+        private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
+        private readonly int _target;
+        private readonly Task _loop;
+
+        public FakeAdb(int target)
+        {
+            _target = target;
+            _listener.Start();
+            _loop = Task.Run(async () =>
+            {
+                try { while (true) _ = ServeAsync(await _listener.AcceptTcpClientAsync()); }
+                catch (Exception e) when (e is SocketException or InvalidOperationException) { }
+            });
+        }
+
+        public IPEndPoint Endpoint => (IPEndPoint)_listener.LocalEndpoint;
+        public ConcurrentQueue<string> Commands { get; } = new();
+
+        private async Task ServeAsync(TcpClient client)
+        {
+            using var _ = client;
+            var stream = client.GetStream();
+            async Task<string> Text(int length)
+            {
+                var b = new byte[length];
+                await stream.ReadExactlyAsync(b);
+                return System.Text.Encoding.ASCII.GetString(b);
+            }
+            Task Write(string s) => stream.WriteAsync(System.Text.Encoding.ASCII.GetBytes(s)).AsTask();
+            try
+            {
+                while (true)
+                {
+                    var command = await Text(Convert.ToInt32(await Text(4), 16));
+                    Commands.Enqueue(command);
+                    if (command == "host:devices-l")
+                    {
+                        const string list = "R58M123                device product:a model:Phone transport_id:1\nBAD                    unauthorized transport_id:2\n192.168.1.5:5555       device product:b\n";
+                        await Write($"OKAY{list.Length:x4}{list}");
+                        return;
+                    }
+                    if (!command.StartsWith("tcp:"))
+                    {
+                        await Write("OKAY");
+                        continue;
+                    }
+                    using var phone = new TcpClient();
+                    await phone.ConnectAsync(IPAddress.Loopback, _target);
+                    await Write("OKAY");
+                    await Task.WhenAny(stream.CopyToAsync(phone.GetStream()), phone.GetStream().CopyToAsync(stream));
+                    return;
+                }
+            }
+            catch (IOException) { }
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            _listener.Stop();
+            await _loop;
+        }
     }
 
     /// <summary>Служба Apple: ListDevices и Connect с туннелем к симулятору.</summary>

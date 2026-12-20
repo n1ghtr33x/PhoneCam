@@ -18,6 +18,8 @@ public sealed record AppSettings
     public VanishOptions Vanish { get; init; } = new();
     public DecoderKind Decoder { get; init; }
     public string? AudioDeviceId { get; init; }
+    public bool MinimizeToTray { get; init; } = true;
+    public bool CloseToTray { get; init; }
 
     private static readonly JsonSerializerOptions Json = new()
     {

@@ -89,10 +89,10 @@
                             <TextBlock Text="Нет сигнала" FontSize="20" FontWeight="SemiBold" Foreground="White"
                                        HorizontalAlignment="Center" Margin="0,16,0,8" />
                             <TextBlock TextWrapping="Wrap" TextAlignment="Center" Foreground="#AAAAAA"
-                                       Text="Откройте PhoneCam на iPhone. Подключите кабель или войдите в ту же сеть Wi-Fi, что и компьютер." />
+                                       Text="Откройте PhoneCam на телефоне. Подключите кабель или войдите в ту же сеть Wi-Fi, что и компьютер." />
                             <TextBlock TextWrapping="Wrap" TextAlignment="Center" Foreground="#AAAAAA" Margin="0,8,0,0"
                                        Visibility="{Binding UsbServiceMissing, Converter={StaticResource BoolToVisibility}}"
-                                       Text="Для USB установите «Устройства Apple» из Microsoft Store или iTunes: служба Apple сейчас не запущена." />
+                                       Text="Чтобы подключить iPhone по USB, установите «Устройства Apple» из Microsoft Store или iTunes." />
                         </StackPanel>
                     </Grid>
                 </Border>
@@ -327,6 +327,10 @@
                         <ui:Button Content="Проверить снова" Command="{Binding InstallCameraCommand}" Margin="0,8,0,0"
                                    Visibility="{Binding CameraReady, Converter={StaticResource InverseBoolToVisibility}}" />
                         <TextBlock Style="{StaticResource Hint}" Text="Если программа была открыта раньше, перезапустите её, чтобы камера появилась в списке." />
+                        <TextBlock Style="{StaticResource SectionTitle}" Text="Окно" />
+                        <CheckBox Content="Сворачивать в трей" IsChecked="{Binding MinimizeToTray}" />
+                        <CheckBox Content="Кнопка «Закрыть» тоже прячет в трей" IsChecked="{Binding CloseToTray}" />
+                        <TextBlock Style="{StaticResource Hint}" Text="Камера работает и со спрятанным окном. Выйти совсем можно через меню значка." />
                         <TextBlock Style="{StaticResource SectionTitle}" Text="Декодер видео" />
                         <ComboBox ItemsSource="{x:Static vm:MainViewModel.Decoders}" DisplayMemberPath="Title" SelectedValuePath="Value" SelectedValue="{Binding Decoder}" AutomationProperties.Name="Декодер видео" />
                         <TextBlock Style="{StaticResource Hint}" Text="Оставьте «Авто», если картинка нормальная." />

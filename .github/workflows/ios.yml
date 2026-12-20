@@ -3,11 +3,11 @@ name: iOS
 on:
   push:
     branches: [main]
-    tags: ["v*"]
     paths: ["ios/**", ".github/workflows/ios.yml"]
   pull_request:
     paths: ["ios/**", ".github/workflows/ios.yml"]
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
@@ -88,18 +88,3 @@ jobs:
           print(phones[-1])')
           xcodebuild test -project PhoneCam.xcodeproj -scheme PhoneCam \
             -destination "id=$id" CODE_SIGNING_ALLOWED=NO | xcbeautify --renderer github-actions
-
-  release:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: [build, test]
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: PhoneCam-unsigned-ipa
-      - uses: softprops/action-gh-release@v2
-        with:
-          files: PhoneCam-unsigned.ipa
-          generate_release_notes: true

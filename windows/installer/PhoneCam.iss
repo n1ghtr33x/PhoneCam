@@ -4,7 +4,7 @@
 ;   ISCC.exe windows\installer\PhoneCam.iss
 
 #ifndef AppVersion
-  #define AppVersion "1.0.0"
+  #define AppVersion "1.1.0"
 #endif
 #define Publish "..\publish"
 #define Native "..\bin"

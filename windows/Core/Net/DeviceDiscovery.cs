@@ -5,31 +5,37 @@ using PhoneCam.Core.Usb;
 
 namespace PhoneCam.Core.Net;
 
-public sealed record DiscoverySnapshot(IReadOnlyList<UsbDevice> Usb, IReadOnlyList<WifiDevice> Wifi, bool UsbServiceAvailable);
+/// <param name="Usb">iPhone по кабелю.</param>
+/// <param name="Android">Серийные номера Android-телефонов с отладкой по USB.</param>
+public sealed record DiscoverySnapshot(IReadOnlyList<UsbDevice> Usb, IReadOnlyList<string> Android, IReadOnlyList<WifiDevice> Wifi,
+    bool UsbServiceAvailable);
 
 /// <summary>Постоянно обновляет список телефонов по USB и Wi-Fi.</summary>
-public sealed class DeviceDiscovery(UsbmuxClient usbmux) : IDisposable
+public sealed class DeviceDiscovery(UsbmuxClient usbmux, AdbClient adb) : IDisposable
 {
     private static readonly TimeSpan WifiLifetime = TimeSpan.FromSeconds(15);
     private readonly CancellationTokenSource _stop = new();
     private readonly object _lock = new();
     private readonly Dictionary<string, (WifiDevice Device, DateTime Seen)> _wifi = [];
     private IReadOnlyList<UsbDevice> _usb = [];
+    private IReadOnlyList<string> _android = [];
     private bool _usbAvailable;
 
     /// <summary>Список изменился. Вызывается на фоновом потоке.</summary>
     public event Action? Changed;
 
     public UsbmuxClient Usbmux => usbmux;
+    public AdbClient Adb => adb;
 
     public DiscoverySnapshot Snapshot
     {
-        get { lock (_lock) return new(_usb, _wifi.Values.Select(v => v.Device).OrderBy(d => d.Name).ToList(), _usbAvailable); }
+        get { lock (_lock) return new(_usb, _android, _wifi.Values.Select(v => v.Device).OrderBy(d => d.Name).ToList(), _usbAvailable); }
     }
 
     public void Start()
     {
         _ = Task.Run(() => LoopAsync(UpdateUsbAsync, TimeSpan.FromSeconds(1.5)));
+        _ = Task.Run(() => LoopAsync(UpdateAndroidAsync, TimeSpan.FromSeconds(1.5)));
         _ = Task.Run(() => LoopAsync(UpdateWifiAsync, TimeSpan.FromSeconds(2)));
     }
 
@@ -60,6 +66,17 @@ public sealed class DeviceDiscovery(UsbmuxClient usbmux) : IDisposable
         {
             bool changed = available != _usbAvailable || !devices.SequenceEqual(_usb);
             (_usb, _usbAvailable) = (devices, available);
+            return changed;
+        }
+    }
+
+    private async Task<bool> UpdateAndroidAsync(CancellationToken ct)
+    {
+        var devices = await adb.ListDevicesAsync(ct).ConfigureAwait(false);
+        lock (_lock)
+        {
+            bool changed = !devices.SequenceEqual(_android);
+            _android = devices;
             return changed;
         }
     }

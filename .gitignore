@@ -12,3 +12,7 @@ dist/
 DerivedData/
 .DS_Store
 TestResults/
+.gradle/
+local.properties
+android/emulator-out/
+*.apk
