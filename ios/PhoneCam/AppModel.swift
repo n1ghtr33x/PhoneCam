@@ -155,7 +155,7 @@ final class AppModel: ObservableObject {
     private func settingsChanged(from old: CameraSettings) {
         guard settings != old else { return }
         if settings.lens != old.lens, settings.zoom != 1, !applyingEffective {
-            settings.zoom = 1 // didSet не вызывается повторно изнутри себя
+            settings.zoom = 1 // didSet сработает ещё раз, повторное применение безвредно
         }
         if let data = try? JSONEncoder().encode(settings) {
             UserDefaults.standard.set(data, forKey: Self.settingsKey)

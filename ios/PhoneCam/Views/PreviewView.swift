@@ -22,6 +22,8 @@ struct PreviewView: UIViewRepresentable {
         view.maxZoom = maxZoom
         view.onFocus = onFocus
         view.onZoom = onZoom
+        // Соединение слоя появляется только после запуска камеры: тогда и задаётся ориентация.
+        view.setNeedsLayout()
     }
 }
 

@@ -49,6 +49,8 @@ final class StreamServer {
     private var snapshot: Snapshot
     private var trusted: Set<String>
     private var serviceName: String
+    /// false, если пользователь запретил локальную сеть: тогда остаётся только USB.
+    private var advertises = true
 
     private var waitingForKeyframe = true
     private var audioFormat: AudioFormatInfo?
@@ -72,6 +74,7 @@ final class StreamServer {
     func start() {
         queue.async { [self] in
             shouldRun = true
+            advertises = true
             if listener == nil { startListener() }
         }
     }
@@ -103,12 +106,23 @@ final class StreamServer {
             retryListener(after: "Не удалось открыть порт \(port)")
             return
         }
-        listener.service = makeService()
+        if advertises { listener.service = makeService() }
         listener.stateUpdateHandler = { [weak self, weak listener] state in
             guard let self, let listener, listener === self.listener else { return }
             switch state {
             case .ready:
-                self.report(.listening)
+                self.report(self.advertises ? .listening
+                    : .failed("Нет доступа к локальной сети. Работает только USB"))
+            case .waiting(.dns), .failed(.dns):
+                // Запрет локальной сети ломает Bonjour, но не должен мешать USB.
+                listener.cancel()
+                self.listener = nil
+                if self.advertises {
+                    self.advertises = false
+                    self.startListener()
+                } else {
+                    self.retryListener(after: "Сервер не запустился")
+                }
             case .failed(let error):
                 listener.cancel()
                 self.listener = nil
@@ -285,7 +299,7 @@ final class StreamServer {
             }
             if new.device.name != serviceName {
                 serviceName = new.device.name
-                listener?.service = makeService()
+                if advertises { listener?.service = makeService() }
             }
         }
     }

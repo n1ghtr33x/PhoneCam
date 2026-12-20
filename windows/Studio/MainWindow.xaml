@@ -101,9 +101,30 @@
             <!-- Настройки -->
             <TabControl Grid.Column="1" Margin="16,0,16,0">
                 <TabControl.ItemContainerStyle>
-                    <Style TargetType="TabItem" BasedOn="{StaticResource {x:Type TabItem}}">
-                        <Setter Property="MinWidth" Value="0" />
-                        <Setter Property="Padding" Value="10,8" />
+                    <!-- Шаблон темы растягивает вкладки, и они не помещаются в одну строку. -->
+                    <Style TargetType="TabItem">
+                        <Setter Property="Foreground" Value="{DynamicResource TextFillColorSecondaryBrush}" />
+                        <Setter Property="Template">
+                            <Setter.Value>
+                                <ControlTemplate TargetType="TabItem">
+                                    <Border x:Name="Area" Background="Transparent" Padding="10,6,10,4" CornerRadius="4">
+                                        <StackPanel>
+                                            <ContentPresenter ContentSource="Header" HorizontalAlignment="Center" />
+                                            <Border x:Name="Marker" Height="3" CornerRadius="1.5" Margin="0,4,0,0" Background="Transparent" />
+                                        </StackPanel>
+                                    </Border>
+                                    <ControlTemplate.Triggers>
+                                        <Trigger Property="IsMouseOver" Value="True">
+                                            <Setter TargetName="Area" Property="Background" Value="{DynamicResource SubtleFillColorSecondaryBrush}" />
+                                        </Trigger>
+                                        <Trigger Property="IsSelected" Value="True">
+                                            <Setter Property="Foreground" Value="{DynamicResource TextFillColorPrimaryBrush}" />
+                                            <Setter TargetName="Marker" Property="Background" Value="{DynamicResource AccentFillColorDefaultBrush}" />
+                                        </Trigger>
+                                    </ControlTemplate.Triggers>
+                                </ControlTemplate>
+                            </Setter.Value>
+                        </Setter>
                     </Style>
                 </TabControl.ItemContainerStyle>
                 <TabItem Header="Камера">
