@@ -23,6 +23,13 @@ std::wstring SharedDirectory() {
     return std::wstring(path) + L"\\PhoneCam\\";
 }
 
+// Самопроверка задаёт суффикс, чтобы не смешиваться с открытой студией. В обычной работе он пустой.
+std::wstring NameSuffix() {
+    wchar_t suffix[32] = {};
+    const DWORD length = GetEnvironmentVariableW(L"PHONECAM_TEST_SUFFIX", suffix, 32);
+    return length < 32 ? suffix : L"";
+}
+
 // Масштабирование одной плоскости с `channels` чередующимися компонентами, билинейно.
 void ScalePlane(const uint8_t* src, uint32_t srcStride, uint32_t srcW, uint32_t srcH, uint8_t* dst,
                 uint32_t dstStride, uint32_t dstW, uint32_t dstH, uint32_t channels) {
@@ -165,7 +172,7 @@ bool FrameReader::EnsureOpen() {
 
     const std::wstring directory = SharedDirectory();
     WIN32_FIND_DATAW data;
-    HANDLE find = FindFirstFileW((directory + L"frames-*.bin").c_str(), &data);
+    HANDLE find = FindFirstFileW((directory + L"frames" + NameSuffix() + L"-*.bin").c_str(), &data);
     if (find == INVALID_HANDLE_VALUE) return false;
     std::unique_ptr<View> best;
     do {
@@ -181,7 +188,8 @@ bool FrameReader::EnsureOpen() {
     lastFrame_ = 0;
     for (int i = 0; i < 2; ++i) {
         if (!events_[i])
-            events_[i] = OpenEventW(SYNCHRONIZE, FALSE, i ? L"Global\\PhoneCam.Frame1" : L"Global\\PhoneCam.Frame0");
+            events_[i] = OpenEventW(SYNCHRONIZE, FALSE,
+                                    (L"Global\\PhoneCam" + NameSuffix() + (i ? L".Frame1" : L".Frame0")).c_str());
     }
     return true;
 }
@@ -208,15 +216,20 @@ bool FrameReader::WaitNext(HANDLE stop) {
 
     // Небольшое ожидание нового кадра убирает лишние полкадра задержки, а расписание подстраивается
     // под фазу телефона. Если нового кадра нет, повторяется предыдущий.
+    bool late = false;
     if (EnsureOpen() && !HasNewFrame()) {
         const HANDLE event = events_[(lastFrame_ + 1) % 2];
         if (event) {
             HANDLE handles[] = {stop, event};
-            if (WaitForMultipleObjects(2, handles, FALSE, 1000 / kFps / 2) == WAIT_OBJECT_0) return false;
+            const DWORD result = WaitForMultipleObjects(2, handles, FALSE, 1000 / kFps / 2);
+            if (result == WAIT_OBJECT_0) return false;
+            late = result == WAIT_OBJECT_0 + 1;
         }
     }
     QueryPerformanceCounter(&counter);
-    nextDue_ = std::max(nextDue_ + period, counter.QuadPart + period - 2 * slack);
+    nextDue_ += period;
+    // Фаза сдвигается только за пришедшим кадром. Иначе при замершей сети частота падала бы ниже 30.
+    if (late) nextDue_ = std::max(nextDue_, counter.QuadPart + period - 2 * slack);
     return WaitForSingleObject(stop, 0) != WAIT_OBJECT_0;
 }
 
