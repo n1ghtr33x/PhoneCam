@@ -23,6 +23,8 @@
   <ItemGroup>
     <ClCompile Include="Decoder.cpp" />
     <ClCompile Include="Processor.cpp" />
+    <ClCompile Include="Vanish.cpp" />
+    <ClInclude Include="Parallel.h" />
     <ClInclude Include="PhoneCamNative.h" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />

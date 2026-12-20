@@ -2,6 +2,7 @@ using System.IO;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using PhoneCam.Core.Net;
+using PhoneCam.Core.Vanish;
 using PhoneCam.Core.Video;
 
 namespace PhoneCam.Studio;
@@ -14,6 +15,7 @@ public sealed record AppSettings
     public ConnectionTarget Target { get; init; } = ConnectionTarget.Auto;
     public string ManualAddress { get; init; } = "";
     public PictureOptions Picture { get; init; } = new();
+    public VanishOptions Vanish { get; init; } = new();
     public DecoderKind Decoder { get; init; }
     public string? AudioDeviceId { get; init; }
 
@@ -27,6 +29,9 @@ public sealed record AppSettings
     public static string Directory { get; } = Environment.GetEnvironmentVariable("PHONECAM_DATA") is { Length: > 0 } custom
         ? custom
         : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "PhoneCam");
+
+    /// <summary>Отладочный экземпляр не трогает камеру и память обычной студии.</summary>
+    public static bool IsIsolated { get; } = Environment.GetEnvironmentVariable("PHONECAM_DATA") is { Length: > 0 };
 
     private static string FilePath => Path.Combine(Directory, "settings.json");
 

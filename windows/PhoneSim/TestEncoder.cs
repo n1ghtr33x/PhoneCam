@@ -1,4 +1,6 @@
-using System.Runtime.InteropServices;
+using System.IO;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using FFmpeg.AutoGen;
 using PhoneCam.Core.Protocol;
 
@@ -54,6 +56,11 @@ public sealed unsafe class TestEncoder : IDisposable
         ffmpeg.av_frame_get_buffer(_frame, 0);
     }
 
+    /// <summary>Картинка вместо тестовых четвертей, растягивается на весь кадр.</summary>
+    public static string? ImagePath { get; set; }
+
+    private byte[]? _image;
+
     public int Width { get; }
     public int Height { get; }
     public int Fps { get; }
@@ -92,6 +99,11 @@ public sealed unsafe class TestEncoder : IDisposable
 
     private void Draw()
     {
+        if (ImagePath is not null)
+        {
+            DrawImage(_image ??= LoadImage(ImagePath));
+            return;
+        }
         for (int y = 0; y < Height; y++)
         {
             var row = new Span<byte>(_frame->data[0] + y * _frame->linesize[0], Width);
@@ -107,6 +119,31 @@ public sealed unsafe class TestEncoder : IDisposable
             new Span<byte>(_frame->data[1] + y * _frame->linesize[1], Width / 2).Fill(ChromaU);
             new Span<byte>(_frame->data[2] + y * _frame->linesize[2], Width / 2).Fill(ChromaV);
         }
+    }
+
+    private byte[] LoadImage(string path)
+    {
+        var image = new BitmapImage(new Uri(Path.GetFullPath(path)));
+        var scaled = new TransformedBitmap(image, new ScaleTransform((double)Width / image.PixelWidth, (double)Height / image.PixelHeight));
+        var pixels = new byte[Width * Height * 4];
+        new FormatConvertedBitmap(scaled, PixelFormats.Bgr32, null, 0).CopyPixels(pixels, Width * 4, 0);
+        return pixels;
+    }
+
+    /// <summary>BGRA → YUV 4:2:0, BT.709 limited.</summary>
+    private void DrawImage(byte[] pixels)
+    {
+        for (int y = 0; y < Height; y++)
+            for (int x = 0; x < Width; x++)
+            {
+                int i = (y * Width + x) * 4;
+                double b = pixels[i] / 255.0, g = pixels[i + 1] / 255.0, r = pixels[i + 2] / 255.0;
+                double luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+                _frame->data[0][y * _frame->linesize[0] + x] = (byte)(16.5 + 219 * luma);
+                if ((x | y) % 2 != 0) continue;
+                _frame->data[1][y / 2 * _frame->linesize[1] + x / 2] = (byte)(128.5 + 224 * (b - luma) / 1.8556);
+                _frame->data[2][y / 2 * _frame->linesize[2] + x / 2] = (byte)(128.5 + 224 * (r - luma) / 1.5748);
+            }
     }
 
     private static List<Range> SplitNals(byte[] data)

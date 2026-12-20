@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using PhoneCam.Core.Protocol;
+using PhoneCam.Core.Vanish;
 
 namespace PhoneCam.Core.Video;
 
@@ -43,6 +44,7 @@ public sealed unsafe class VideoPipeline : IDisposable
     private bool _waitKeyframe = true;
     private byte[] _keyframe = [];
     private NativeFrame _source;
+    private (int Width, int Height) _sourceSize;
     private PictureOptions _frameOptions = new();
 
     private long _statsStart = Stopwatch.GetTimestamp();
@@ -69,6 +71,9 @@ public sealed unsafe class VideoPipeline : IDisposable
 
     /// <summary>Возраст кадра по его метке времени, мс.</summary>
     public Func<ulong, double?>? AgeProvider { get; set; }
+
+    /// <summary>Исчезновение человека; меняет кадр до кропа и цвета.</summary>
+    public VanishEngine? Vanish { get; set; }
 
     /// <summary>Превью не нужно, когда окно свёрнуто.</summary>
     public bool PreviewEnabled { get; set; } = true;
@@ -220,7 +225,8 @@ public sealed unsafe class VideoPipeline : IDisposable
 
     private void Output(in NativeFrame frame)
     {
-        _source = frame;
+        _sourceSize = (frame.Width, frame.Height);
+        _source = Vanish?.Process(frame) ?? frame;
         // Интерфейс может сменить настройки в любой момент, поэтому на весь кадр берём один снимок.
         var options = _frameOptions = _options;
         if (_writer is not null) _writer.Write(options.OutputWidth, options.OutputHeight, _render);
@@ -282,7 +288,7 @@ public sealed unsafe class VideoPipeline : IDisposable
             _statsFrames > 0 ? _statsDecode / _statsFrames : 0,
             _statsBytes * 8 / seconds / 1_000_000,
             _decoder?.Name ?? "",
-            _source.Width, _source.Height));
+            _sourceSize.Width, _sourceSize.Height));
         ResetStats();
     }
 

@@ -23,7 +23,7 @@ public sealed unsafe class SharedFrameWriter : IDisposable
 
     public SharedFrameWriter() : this(DefaultPath()) { }
 
-    public SharedFrameWriter(string path)
+    public SharedFrameWriter(string path, string eventPrefix = @"Global\PhoneCam")
     {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         var stream = new FileInfo(path).Create(FileMode.OpenOrCreate, FileSystemRights.Read | FileSystemRights.Write,
@@ -46,7 +46,7 @@ public sealed unsafe class SharedFrameWriter : IDisposable
             if ((counter & 1) != 0) counter++;
         }
         Volatile.Write(ref U32(0), Magic);
-        _events = [OpenEvent(0), OpenEvent(1)];
+        _events = [OpenEvent($"{eventPrefix}.Frame0"), OpenEvent($"{eventPrefix}.Frame1")];
     }
 
     public static string DefaultPath()
@@ -114,7 +114,7 @@ public sealed unsafe class SharedFrameWriter : IDisposable
         return security;
     }
 
-    private static EventWaitHandle? OpenEvent(int index)
+    private static EventWaitHandle? OpenEvent(string name)
     {
         using var identity = WindowsIdentity.GetCurrent();
         var security = new EventWaitHandleSecurity();
@@ -123,7 +123,7 @@ public sealed unsafe class SharedFrameWriter : IDisposable
             EventWaitHandleRights.Synchronize, AccessControlType.Allow));
         try
         {
-            return EventWaitHandleAcl.Create(false, EventResetMode.ManualReset, $@"Global\PhoneCam.Frame{index}", out _, security);
+            return EventWaitHandleAcl.Create(false, EventResetMode.ManualReset, name, out _, security);
         }
         catch (UnauthorizedAccessException)
         {

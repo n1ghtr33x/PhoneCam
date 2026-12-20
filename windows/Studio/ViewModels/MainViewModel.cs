@@ -9,6 +9,7 @@ using PhoneCam.Core.Audio;
 using PhoneCam.Core.Net;
 using PhoneCam.Core.Protocol;
 using PhoneCam.Core.Usb;
+using PhoneCam.Core.Vanish;
 using PhoneCam.Core.Video;
 
 namespace PhoneCam.Studio.ViewModels;
@@ -30,7 +31,12 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     {
         _dispatcher = dispatcher;
         _settings = AppSettings.Load();
-        try { _writer = new SharedFrameWriter(); }
+        try
+        {
+            _writer = AppSettings.IsIsolated
+                ? new SharedFrameWriter(System.IO.Path.Combine(AppSettings.Directory, "frames.bin"), @"Local\PhoneCamDebug")
+                : new SharedFrameWriter();
+        }
         catch (Exception e) when (e is System.IO.IOException or UnauthorizedAccessException)
         {
             Problem = "Виртуальная камера не получит видео: " + e.Message;
@@ -40,6 +46,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
         Picture = new PictureViewModel(_settings.Picture);
         Camera = new CameraViewModel(_connection.Send, dispatcher);
+        Vanish = new VanishViewModel(_settings.Vanish, dispatcher, () => _audio.DeviceId);
+        _pipeline.Vanish = Vanish.Engine;
         _manualAddress = _settings.ManualAddress;
         _decoder = _settings.Decoder;
         _saveTimer = new DispatcherTimer(TimeSpan.FromSeconds(1), DispatcherPriority.Background, (_, _) =>
@@ -56,6 +64,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     public PictureViewModel Picture { get; }
     public CameraViewModel Camera { get; }
+    public VanishViewModel Vanish { get; }
     public WriteableBitmap Preview { get; }
 
     public static IReadOnlyList<Choice<DecoderKind>> Decoders { get; } =
@@ -105,6 +114,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             _pipeline.Options = options;
             Save(_settings with { Picture = options });
         };
+        Vanish.Changed += options => Save(_settings with { Vanish = options });
+        Vanish.Error += message => OnUi(() => Problem = message);
         _discovery.Changed += () => OnUi(RefreshTargets);
         _connection.StatusChanged += status =>
         {
@@ -253,7 +264,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     [RelayCommand]
     private async Task InstallCameraAsync()
     {
-        var status = await Task.Run(VirtualCamera.Install);
+        var status = AppSettings.IsIsolated
+            ? new VirtualCameraStatus(VirtualCameraState.Ready, "Отладочный запуск: виртуальная камера не используется")
+            : await Task.Run(VirtualCamera.Install);
         CameraReady = status.State == VirtualCameraState.Ready;
         CameraText = status.Message;
     }
@@ -298,6 +311,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         // Продолжения ядра не возвращаются в UI-поток, поэтому ожидание здесь безопасно.
         _connection.DisposeAsync().AsTask().Wait(TimeSpan.FromSeconds(2));
         _pipeline.Dispose();
+        Vanish.Dispose(); // после конвейера: он вызывает движок из своего потока
         _audio.Dispose();
         _writer?.Dispose();
     }

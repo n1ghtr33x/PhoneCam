@@ -48,4 +48,23 @@ internal static unsafe partial class NativeMethods
 
     [LibraryImport(Library)]
     public static partial int PcConvertToBgra(byte* nv12, int width, int height, byte* bgra, int bgraWidth, int bgraHeight, int bgraStride);
+
+    [LibraryImport(Library)]
+    public static partial nint PcVanishCreate();
+
+    [LibraryImport(Library)]
+    public static partial void PcVanishDestroy(nint vanish);
+
+    [LibraryImport(Library)]
+    public static partial void PcVanishReset(nint vanish);
+
+    [LibraryImport(Library)]
+    public static partial float PcVanishLearn(nint vanish, in NativeFrame frame, float* matte, int width, int height, int everything);
+
+    [LibraryImport(Library)]
+    public static partial int PcVanishRender(nint vanish, in NativeFrame frame, float* matte, int width, int height,
+        int effect, float progress, uint seed, byte* output);
+
+    [LibraryImport(Library)]
+    public static partial int PcSampleRgb(in NativeFrame frame, float* matrix, float* output, int width, int height, int planar);
 }

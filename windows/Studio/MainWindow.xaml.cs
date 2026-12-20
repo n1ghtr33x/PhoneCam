@@ -1,13 +1,17 @@
 using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Data;
 using System.Windows.Input;
+using System.Windows.Interop;
 using PhoneCam.Studio.ViewModels;
 
 namespace PhoneCam.Studio;
 
 public partial class MainWindow
 {
+    private const int HotkeyId = 1, WmHotkey = 0x0312;
+    private const uint ModAlt = 1, ModShift = 4, ModNoRepeat = 0x4000;
     private readonly MainViewModel _model;
     private Point _dragStart;
     private (double X, double Y) _panStart;
@@ -20,6 +24,33 @@ public partial class MainWindow
         InitializeComponent();
         StateChanged += (_, _) => _model.PreviewEnabled = WindowState != WindowState.Minimized;
     }
+
+    /// <summary>Alt+Shift+H работает и тогда, когда открыто окно звонка.</summary>
+    protected override void OnSourceInitialized(EventArgs e)
+    {
+        base.OnSourceInitialized(e);
+        var handle = new WindowInteropHelper(this).Handle;
+        HwndSource.FromHwnd(handle)!.AddHook(OnMessage);
+        if (!RegisterHotKey(handle, HotkeyId, ModAlt | ModShift | ModNoRepeat, (uint)KeyInterop.VirtualKeyFromKey(Key.H)))
+            HotkeyText.Text = "Клавиши Alt+Shift+H заняты другой программой.";
+        Closed += (_, _) => UnregisterHotKey(handle, HotkeyId);
+    }
+
+    private nint OnMessage(nint window, int message, nint wParam, nint lParam, ref bool handled)
+    {
+        if (message != WmHotkey || wParam != HotkeyId) return 0;
+        _model.Vanish.ToggleCommand.Execute(null);
+        handled = true;
+        return 0;
+    }
+
+    [LibraryImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool RegisterHotKey(nint window, int id, uint modifiers, uint key);
+
+    [LibraryImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool UnregisterHotKey(nint window, int id);
 
     private void Output1080Click(object sender, RoutedEventArgs e) => _model.Picture.Output1080 = true;
 

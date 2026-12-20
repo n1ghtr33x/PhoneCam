@@ -17,10 +17,10 @@
     <Resource Include="phonecam.ico" />
   </ItemGroup>
 
-  <!-- Декодеру нужны только avcodec и его зависимости, остальной FFmpeg раздувает установщик. -->
+  <!-- Декодеру нужны только avcodec и его зависимости, остальной FFmpeg и отладочный DirectML раздувают установщик. -->
   <Target Name="TrimFFmpeg" AfterTargets="Publish">
     <ItemGroup>
-      <UnusedFFmpeg Include="$(PublishDir)avdevice-*.dll;$(PublishDir)avfilter-*.dll;$(PublishDir)avformat-*.dll;$(PublishDir)swscale-*.dll;$(PublishDir)postproc-*.dll" />
+      <UnusedFFmpeg Include="$(PublishDir)avdevice-*.dll;$(PublishDir)avfilter-*.dll;$(PublishDir)avformat-*.dll;$(PublishDir)swscale-*.dll;$(PublishDir)postproc-*.dll;$(PublishDir)DirectML.Debug.*;$(PublishDir)DirectML.pdb" />
     </ItemGroup>
     <Delete Files="@(UnusedFFmpeg)" />
   </Target>

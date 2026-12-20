@@ -24,8 +24,9 @@ public partial class App
             return;
         }
 
-        _activate = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\PhoneCam.Studio.Activate");
-        _singleInstance = new Mutex(true, @"Local\PhoneCam.Studio", out bool first);
+        var instance = AppSettings.IsIsolated ? @"Local\PhoneCam.Studio.Debug" : @"Local\PhoneCam.Studio";
+        _activate = new EventWaitHandle(false, EventResetMode.AutoReset, instance + ".Activate");
+        _singleInstance = new Mutex(true, instance, out bool first);
         if (!first)
         {
             _activate.Set(); // второе окно писало бы в ту же общую память

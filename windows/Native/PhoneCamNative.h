@@ -45,3 +45,18 @@ PC_API int32_t PcProcessFrame(const PcFrame* source, const PcProcess* options, u
 // NV12 → BGRA с уменьшением для превью.
 PC_API int32_t PcConvertToBgra(const uint8_t* nv12, int32_t width, int32_t height, uint8_t* bgra, int32_t bgraWidth,
                                int32_t bgraHeight, int32_t bgraStride);
+
+// ---- Исчезновение человека. matte — маска 0…1 размером mw×mh, строки подряд.
+
+PC_API void* PcVanishCreate();
+PC_API void PcVanishDestroy(void* vanish);
+PC_API void PcVanishReset(void* vanish);
+// Запоминает фон вокруг человека; everything — весь кадр. Возвращает долю известного фона 0…1.
+PC_API float PcVanishLearn(void* vanish, const PcFrame* frame, const float* matte, int32_t mw, int32_t mh,
+                           int32_t everything);
+// progress: 0 — человек виден, 1 — исчез. Выход — плотный NV12 размером с кадр.
+PC_API int32_t PcVanishRender(void* vanish, const PcFrame* frame, const float* matte, int32_t mw, int32_t mh,
+                              int32_t effect, float progress, uint32_t seed, uint8_t* output);
+// Вход нейросетей: RGB 0…1 через аффинное преобразование (выход → кадр), planar — CHW, иначе HWC.
+PC_API int32_t PcSampleRgb(const PcFrame* frame, const float* matrix, float* output, int32_t width, int32_t height,
+                           int32_t planar);
