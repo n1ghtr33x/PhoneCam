@@ -186,7 +186,11 @@ public sealed unsafe class VideoPipeline : IDisposable
         if (_waitKeyframe && !keyframe) return;
         _waitKeyframe = false;
 
-        _decoder ??= CreateDecoder();
+        if (_decoder is null)
+        {
+            _decoder = CreateDecoder();
+            ResetStats(); // запуск декодера не должен портить первые показания
+        }
         ReadOnlySpan<byte> data = packet.Payload;
         if (keyframe)
         {
@@ -265,6 +269,7 @@ public sealed unsafe class VideoPipeline : IDisposable
         _decoder = null;
         _waitKeyframe = true;
         _fedWithoutOutput = 0;
+        ResetStats();
     }
 
     private void UpdateStats()
@@ -278,6 +283,11 @@ public sealed unsafe class VideoPipeline : IDisposable
             _statsBytes * 8 / seconds / 1_000_000,
             _decoder?.Name ?? "",
             _source.Width, _source.Height));
+        ResetStats();
+    }
+
+    private void ResetStats()
+    {
         _statsStart = Stopwatch.GetTimestamp();
         _statsFrames = 0;
         _statsBytes = 0;

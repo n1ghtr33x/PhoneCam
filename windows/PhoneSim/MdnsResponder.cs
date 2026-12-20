@@ -12,15 +12,16 @@ public sealed class MdnsResponder : IDisposable
     private readonly byte[] _answer;
     private readonly string _service;
 
-    public MdnsResponder(string service, string instance, int port, IReadOnlyDictionary<string, string> text)
+    public MdnsResponder(string service, string instance, int port, IReadOnlyDictionary<string, string> text,
+        IPAddress? local = null)
     {
         _service = service;
         _answer = BuildAnswer(service, instance, port, text);
         _socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
         _socket.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
-        _socket.Bind(new IPEndPoint(IPAddress.Any, 5353));
+        _socket.Bind(new IPEndPoint(local ?? IPAddress.Any, 5353));
         _socket.SetSocketOption(SocketOptionLevel.IP, SocketOptionName.AddMembership,
-            new MulticastOption(IPAddress.Parse("224.0.0.251")));
+            new MulticastOption(IPAddress.Parse("224.0.0.251"), local ?? IPAddress.Any));
         _ = Task.Run(RunAsync);
     }
 

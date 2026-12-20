@@ -1,0 +1,17 @@
+<UserControl x:Class="PhoneCam.Studio.LabeledSlider"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Name="Root" Focusable="False">
+    <StackPanel Margin="0,6,0,0">
+        <DockPanel>
+            <TextBlock x:Name="ValueText" DockPanel.Dock="Right" />
+            <TextBlock Text="{Binding Label, ElementName=Root}" Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+        </DockPanel>
+        <!-- Minimum и Maximum раньше Value: иначе ползунок обрежет значение по старым границам. -->
+        <Slider Minimum="{Binding Minimum, ElementName=Root}" Maximum="{Binding Maximum, ElementName=Root}"
+                SmallChange="{Binding Step, ElementName=Root}" LargeChange="{Binding Step, ElementName=Root}"
+                TickFrequency="{Binding Step, ElementName=Root}" IsSnapToTickEnabled="True" IsMoveToPointEnabled="True"
+                Value="{Binding Value, ElementName=Root, Mode=TwoWay}"
+                AutomationProperties.Name="{Binding Label, ElementName=Root}" />
+    </StackPanel>
+</UserControl>

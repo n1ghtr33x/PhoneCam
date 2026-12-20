@@ -76,6 +76,15 @@ public class DiscoveryTests
     }
 
     [Fact]
+    public async Task FindsServiceOverMulticast()
+    {
+        using var responder = new MdnsResponder("_phonecamtest._tcp.local", "Симулятор", 1234,
+            new Dictionary<string, string> { ["id"] = "sim" }, IPAddress.Loopback);
+        var found = await MdnsBrowser.QueryAsync("_phonecamtest._tcp.local", TimeSpan.FromSeconds(1), default);
+        Assert.Equal(new WifiDevice("sim", "Симулятор", "", IPAddress.Loopback, 1234), Assert.Single(found));
+    }
+
+    [Fact]
     public void SurvivesTruncatedAnswers()
     {
         var answer = MdnsResponder.BuildAnswer(ProtocolInfo.ServiceType, "iPhone", 47800, new Dictionary<string, string> { ["id"] = "abc" });

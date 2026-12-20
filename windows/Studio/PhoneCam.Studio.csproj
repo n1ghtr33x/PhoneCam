@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <UseWPF>true</UseWPF>
+    <AssemblyName>PhoneCamStudio</AssemblyName>
+    <RootNamespace>PhoneCam.Studio</RootNamespace>
+    <ApplicationIcon>phonecam.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <SatelliteResourceLanguages>ru</SatelliteResourceLanguages>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.0" />
+    <PackageReference Include="WPF-UI" Version="4.0.3" />
+    <ProjectReference Include="..\Core\PhoneCam.Core.csproj" />
+    <Resource Include="phonecam.ico" />
+  </ItemGroup>
+
+  <!-- Декодеру нужны только avcodec и его зависимости, остальной FFmpeg раздувает установщик. -->
+  <Target Name="TrimFFmpeg" AfterTargets="Publish">
+    <ItemGroup>
+      <UnusedFFmpeg Include="$(PublishDir)avdevice-*.dll;$(PublishDir)avfilter-*.dll;$(PublishDir)avformat-*.dll;$(PublishDir)swscale-*.dll;$(PublishDir)postproc-*.dll" />
+    </ItemGroup>
+    <Delete Files="@(UnusedFFmpeg)" />
+  </Target>
+
+</Project>

@@ -1,0 +1,206 @@
+<ui:FluentWindow x:Class="PhoneCam.Studio.MainWindow"
+                 xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                 xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                 xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+                 xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+                 xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
+                 xmlns:vm="clr-namespace:PhoneCam.Studio.ViewModels"
+                 xmlns:local="clr-namespace:PhoneCam.Studio"
+                 mc:Ignorable="d" d:DataContext="{d:DesignInstance vm:MainViewModel}"
+                 Title="PhoneCam" Icon="phonecam.ico" Width="1200" Height="760" MinWidth="900" MinHeight="560"
+                 ExtendsContentIntoTitleBar="True" WindowStartupLocation="CenterScreen">
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <ui:TitleBar Title="PhoneCam" />
+
+        <!-- Подключение -->
+        <DockPanel Grid.Row="1" Margin="16,0,16,12">
+            <ui:Button DockPanel.Dock="Right" MinWidth="120" Command="{Binding ToggleConnectionCommand}">
+                <ui:Button.Style>
+                    <Style TargetType="ui:Button" BasedOn="{StaticResource {x:Type ui:Button}}">
+                        <Setter Property="Content" Value="Подключить" />
+                        <Setter Property="Appearance" Value="Primary" />
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding IsActive}" Value="True">
+                                <Setter Property="Content" Value="Отключить" />
+                                <Setter Property="Appearance" Value="Secondary" />
+                            </DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </ui:Button.Style>
+            </ui:Button>
+            <ComboBox Width="340" ItemsSource="{Binding Targets}" DisplayMemberPath="Title" SelectedValuePath="Value"
+                      SelectedValue="{Binding SelectedTarget}" AutomationProperties.Name="Телефон" />
+            <ui:TextBox Width="190" Margin="8,0,0,0" PlaceholderText="192.168.1.20"
+                        AutomationProperties.Name="IP-адрес телефона"
+                        Text="{Binding ManualAddress, UpdateSourceTrigger=PropertyChanged}"
+                        Visibility="{Binding IsManual, Converter={StaticResource BoolToVisibility}}">
+                <ui:TextBox.InputBindings>
+                    <KeyBinding Key="Return" Command="{Binding ConnectSelectedCommand}" />
+                </ui:TextBox.InputBindings>
+            </ui:TextBox>
+            <Ellipse Width="10" Height="10" Margin="16,0,8,0" Fill="{Binding StatusColor}" />
+            <TextBlock Text="{Binding StatusText}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                       ToolTip="{Binding StatusText}" Margin="0,0,12,0" />
+        </DockPanel>
+
+        <Grid Grid.Row="2" Margin="16,0,0,16">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="360" />
+            </Grid.ColumnDefinitions>
+
+            <!-- Превью -->
+            <DockPanel>
+                <StackPanel DockPanel.Dock="Bottom" Margin="2,10,0,0">
+                    <DockPanel>
+                        <TextBlock DockPanel.Dock="Right" Text="{Binding LatencyText}" Foreground="{Binding LatencyColor}" FontWeight="SemiBold" />
+                        <TextBlock Text="{Binding StatsText}" Foreground="{DynamicResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis" />
+                    </DockPanel>
+                    <TextBlock Text="{Binding PhoneText}" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,2,0,0" />
+                    <TextBlock Text="{Binding Problem}" Foreground="OrangeRed" TextWrapping="Wrap">
+                        <TextBlock.Style>
+                            <Style TargetType="TextBlock">
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding Problem}" Value="">
+                                        <Setter Property="Visibility" Value="Collapsed" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </TextBlock.Style>
+                    </TextBlock>
+                </StackPanel>
+                <Border Background="Black" CornerRadius="8">
+                    <Grid>
+                        <Image x:Name="PreviewImage" Source="{Binding Preview}" Stretch="Uniform" Cursor="Cross"
+                               RenderOptions.BitmapScalingMode="LowQuality"
+                               Visibility="{Binding HasVideo, Converter={StaticResource BoolToVisibility}}"
+                               MouseLeftButtonDown="OnPreviewMouseDown" MouseMove="OnPreviewMouseMove"
+                               MouseLeftButtonUp="OnPreviewMouseUp" MouseWheel="OnPreviewWheel"
+                               ToolTip="Клик — фокус, колесо — зум, перетаскивание — сдвиг" />
+                        <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" MaxWidth="420"
+                                    Visibility="{Binding HasVideo, Converter={StaticResource InverseBoolToVisibility}}">
+                            <ui:SymbolIcon Symbol="PhoneDesktop24" FontSize="56" Foreground="#888888" />
+                            <TextBlock Text="Нет сигнала" FontSize="20" FontWeight="SemiBold" Foreground="White"
+                                       HorizontalAlignment="Center" Margin="0,16,0,8" />
+                            <TextBlock TextWrapping="Wrap" TextAlignment="Center" Foreground="#AAAAAA"
+                                       Text="Откройте PhoneCam на iPhone. Подключите кабель или войдите в ту же сеть Wi-Fi, что и компьютер." />
+                            <TextBlock TextWrapping="Wrap" TextAlignment="Center" Foreground="#AAAAAA" Margin="0,8,0,0"
+                                       Visibility="{Binding UsbServiceMissing, Converter={StaticResource BoolToVisibility}}"
+                                       Text="Для USB установите «Устройства Apple» из Microsoft Store или iTunes: служба Apple сейчас не запущена." />
+                        </StackPanel>
+                    </Grid>
+                </Border>
+            </DockPanel>
+
+            <!-- Настройки -->
+            <TabControl Grid.Column="1" Margin="16,0,16,0">
+                <TabControl.ItemContainerStyle>
+                    <Style TargetType="TabItem" BasedOn="{StaticResource {x:Type TabItem}}">
+                        <Setter Property="MinWidth" Value="0" />
+                        <Setter Property="Padding" Value="10,8" />
+                    </Style>
+                </TabControl.ItemContainerStyle>
+                <TabItem Header="Камера">
+                    <ScrollViewer VerticalScrollBarVisibility="Auto" IsEnabled="{Binding IsConnected}">
+                        <StackPanel DataContext="{Binding Camera}" Margin="4,0,14,12">
+                            <TextBlock Style="{StaticResource SectionTitle}" Text="Съёмка" />
+                            <TextBlock Style="{StaticResource FieldLabel}" Text="Объектив" />
+                            <ComboBox ItemsSource="{Binding Lenses}" DisplayMemberPath="Title" SelectedValuePath="Value" SelectedValue="{Binding Lens}" AutomationProperties.Name="Объектив" />
+                            <UniformGrid Columns="2">
+                                <StackPanel Margin="0,0,4,0">
+                                    <TextBlock Style="{StaticResource FieldLabel}" Text="Разрешение" />
+                                    <ComboBox ItemsSource="{Binding Resolutions}" DisplayMemberPath="Title" SelectedValuePath="Value" SelectedValue="{Binding Resolution}" AutomationProperties.Name="Разрешение съёмки" />
+                                </StackPanel>
+                                <StackPanel Margin="4,0,0,0">
+                                    <TextBlock Style="{StaticResource FieldLabel}" Text="Кадров в секунду" />
+                                    <ComboBox ItemsSource="{Binding FrameRates}" DisplayMemberPath="Title" SelectedValuePath="Value" SelectedValue="{Binding Fps}" AutomationProperties.Name="Кадров в секунду" />
+                                </StackPanel>
+                            </UniformGrid>
+                            <local:LabeledSlider Label="Битрейт" Format="{}{0:F0} Мбит/с" Minimum="1" Maximum="50" Step="1" Value="{Binding BitrateMbps}" />
+                            <TextBlock Style="{StaticResource FieldLabel}" Text="Ориентация" />
+                            <ComboBox ItemsSource="{x:Static vm:CameraViewModel.Orientations}" DisplayMemberPath="Title" SelectedValuePath="Value" SelectedValue="{Binding Orientation}" AutomationProperties.Name="Ориентация" />
+
+                            <TextBlock Style="{StaticResource SectionTitle}" Text="Изображение" />
+                            <local:LabeledSlider Label="Зум камеры" Format="{}{0:F1}×" Minimum="1" Maximum="{Binding MaxZoom}" Step="0.1" Value="{Binding Zoom}" />
+                            <local:LabeledSlider Label="Экспозиция" Format="{}{0:+0.0;-0.0;0} EV" Minimum="{Binding MinExposure}" Maximum="{Binding MaxExposure}" Step="0.1" Value="{Binding ExposureBias}" />
+                            <CheckBox Content="Зафиксировать экспозицию" IsChecked="{Binding AeLock}" />
+                            <CheckBox Content="Зафиксировать фокус" IsChecked="{Binding AfLock}" />
+                            <CheckBox Content="Зафиксировать баланс белого" IsChecked="{Binding WbLock}" />
+                            <local:LabeledSlider Label="Фонарик" Format="{}{0:P0}" Minimum="0" Maximum="1" Step="0.1" Value="{Binding Torch}" Visibility="{Binding HasTorch, Converter={StaticResource BoolToVisibility}}" />
+                            <TextBlock Style="{StaticResource FieldLabel}" Text="Стабилизация (добавляет задержку)" />
+                            <ComboBox ItemsSource="{Binding Stabilizations}" DisplayMemberPath="Title" SelectedValuePath="Value" SelectedValue="{Binding Stabilization}" AutomationProperties.Name="Стабилизация" />
+
+                            <TextBlock Style="{StaticResource SectionTitle}" Text="Телефон" />
+                            <CheckBox Content="Зеркалить на телефоне" IsChecked="{Binding Mirror}" />
+                            <CheckBox Content="Погасить экран телефона" IsChecked="{Binding DimScreen}" />
+                        </StackPanel>
+                    </ScrollViewer>
+                </TabItem>
+
+                <TabItem Header="Картинка">
+                    <ScrollViewer VerticalScrollBarVisibility="Auto">
+                        <StackPanel DataContext="{Binding Picture}" Margin="4,0,14,12">
+                            <TextBlock Style="{StaticResource SectionTitle}" Text="Выход" />
+                            <RadioButton Content="1920 × 1080" IsChecked="{Binding Output1080, Mode=OneWay}" Click="Output1080Click" GroupName="output" />
+                            <RadioButton Content="1280 × 720" IsChecked="{Binding Output1080, Mode=OneWay, Converter={x:Static local:InverseBoolConverter.Instance}}" Click="Output720Click" GroupName="output" />
+                            <CheckBox Content="Показывать кадр целиком, с полями" IsChecked="{Binding Fit}" />
+
+                            <DockPanel Margin="0,18,0,0">
+                                <ui:Button DockPanel.Dock="Right" Content="Сбросить" Command="{Binding ResetGeometryCommand}" />
+                                <TextBlock Style="{StaticResource SectionTitle}" Margin="0,4,0,0" Text="Кроп и зум" />
+                            </DockPanel>
+                            <local:LabeledSlider Label="Зум" Format="{}{0:F2}×" Minimum="1" Maximum="5" Step="0.05" Value="{Binding Zoom}" />
+                            <local:LabeledSlider Label="Сдвиг по горизонтали" Format="{}{0:P0}" Minimum="-1" Maximum="1" Step="0.02" Value="{Binding PanX}" />
+                            <local:LabeledSlider Label="Сдвиг по вертикали" Format="{}{0:P0}" Minimum="-1" Maximum="1" Step="0.02" Value="{Binding PanY}" />
+                            <local:LabeledSlider Label="Обрезать слева" Format="{}{0:P0}" Minimum="0" Maximum="0.45" Step="0.01" Value="{Binding CropLeft}" />
+                            <local:LabeledSlider Label="Обрезать справа" Format="{}{0:P0}" Minimum="0" Maximum="0.45" Step="0.01" Value="{Binding CropRight}" />
+                            <local:LabeledSlider Label="Обрезать сверху" Format="{}{0:P0}" Minimum="0" Maximum="0.45" Step="0.01" Value="{Binding CropTop}" />
+                            <local:LabeledSlider Label="Обрезать снизу" Format="{}{0:P0}" Minimum="0" Maximum="0.45" Step="0.01" Value="{Binding CropBottom}" />
+                            <CheckBox Content="Отразить по горизонтали" IsChecked="{Binding FlipHorizontal}" />
+                            <CheckBox Content="Отразить по вертикали" IsChecked="{Binding FlipVertical}" />
+
+                            <DockPanel Margin="0,18,0,0">
+                                <ui:Button DockPanel.Dock="Right" Content="Сбросить" Command="{Binding ResetColorCommand}" />
+                                <TextBlock Style="{StaticResource SectionTitle}" Margin="0,4,0,0" Text="Цвет" />
+                            </DockPanel>
+                            <local:LabeledSlider Label="Яркость" Format="{}{0:P0}" Minimum="-1" Maximum="1" Step="0.02" Value="{Binding Brightness}" />
+                            <local:LabeledSlider Label="Контраст" Format="{}{0:P0}" Minimum="0" Maximum="2" Step="0.02" Value="{Binding Contrast}" />
+                            <local:LabeledSlider Label="Насыщенность" Format="{}{0:P0}" Minimum="0" Maximum="2" Step="0.02" Value="{Binding Saturation}" />
+                        </StackPanel>
+                    </ScrollViewer>
+                </TabItem>
+
+                <TabItem Header="Звук">
+                    <StackPanel Margin="4,0,14,12">
+                        <TextBlock Style="{StaticResource SectionTitle}" Text="Микрофон телефона" />
+                        <CheckBox Content="Передавать звук" IsChecked="{Binding Camera.Audio}" IsEnabled="{Binding IsConnected}" />
+                        <TextBlock Style="{StaticResource FieldLabel}" Text="Куда выводить" />
+                        <ComboBox ItemsSource="{Binding AudioOutputs}" DisplayMemberPath="Title" SelectedValuePath="Value" SelectedValue="{Binding AudioOutput}" AutomationProperties.Name="Устройство вывода звука" />
+                        <ui:Button Content="Обновить список" Command="{Binding RefreshAudioOutputsCommand}" Margin="0,8,0,0" />
+                        <TextBlock Style="{StaticResource Hint}" Margin="0,12,0,0"
+                                   Text="Чтобы телефон стал микрофоном в Zoom или Discord, установите VB-Cable. Здесь выберите «CABLE Input», а в программе — микрофон «CABLE Output»." />
+                    </StackPanel>
+                </TabItem>
+
+                <TabItem Header="Система">
+                    <StackPanel Margin="4,0,14,12">
+                        <TextBlock Style="{StaticResource SectionTitle}" Text="Виртуальная камера" />
+                        <TextBlock Text="{Binding CameraText}" TextWrapping="Wrap" />
+                        <ui:Button Content="Проверить снова" Command="{Binding InstallCameraCommand}" Margin="0,8,0,0"
+                                   Visibility="{Binding CameraReady, Converter={StaticResource InverseBoolToVisibility}}" />
+                        <TextBlock Style="{StaticResource Hint}" Text="Если программа была открыта раньше, перезапустите её, чтобы камера появилась в списке." />
+                        <TextBlock Style="{StaticResource SectionTitle}" Text="Декодер видео" />
+                        <ComboBox ItemsSource="{x:Static vm:MainViewModel.Decoders}" DisplayMemberPath="Title" SelectedValuePath="Value" SelectedValue="{Binding Decoder}" AutomationProperties.Name="Декодер видео" />
+                        <TextBlock Style="{StaticResource Hint}" Text="Оставьте «Авто», если картинка нормальная." />
+                    </StackPanel>
+                </TabItem>
+            </TabControl>
+        </Grid>
+    </Grid>
+</ui:FluentWindow>
