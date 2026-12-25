@@ -12,7 +12,7 @@ public sealed partial class TransitionViewModel : ObservableObject
     private readonly bool _hiding;
     private readonly Dictionary<VanishEffect, double[]> _values;
 
-    [ObservableProperty] private VanishEffect _effect;
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(Summary))] private VanishEffect _effect;
     [ObservableProperty, NotifyPropertyChangedFor(nameof(Start), nameof(DurationMs), nameof(SkippedMs), nameof(StartText))] private double _seconds;
     [ObservableProperty] private IReadOnlyList<EffectParameterViewModel> _parameters = [];
     [ObservableProperty, NotifyPropertyChangedFor(nameof(IsOwnSound))] private string? _sound;
@@ -40,6 +40,7 @@ public sealed partial class TransitionViewModel : ObservableObject
     public Transition Transition => new(Effect, (int)Math.Round(DurationMs), new Dictionary<VanishEffect, double[]>(_values), Sound ?? "", Reversed,
         (int)Math.Round(Offset), FullSound);
 
+    public string Summary => VanishViewModel.Effects.First(e => e.Value == Effect).Title;
     public double DurationMs => Seconds * 1000;
     public bool HasShape => Shape is not null;
     public bool IsOwnSound => VanishViewModel.IsOwnSound(Sound);

@@ -26,7 +26,7 @@ public sealed partial class VanishViewModel : ObservableObject, IDisposable
     private Task? _demo;
 
     [ObservableProperty] private bool _enabled;
-    [ObservableProperty, NotifyPropertyChangedFor(nameof(ModeHint), nameof(IsMeme), nameof(IsSnap), nameof(IsCustom), nameof(HasTuning))]
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(ModeTitle), nameof(ModeHint), nameof(IsMeme), nameof(IsSnap), nameof(IsCustom), nameof(HasTuning))]
     private GestureMode _mode;
     [ObservableProperty] private string _microphone;
     [ObservableProperty] private double _volume;
@@ -40,6 +40,7 @@ public sealed partial class VanishViewModel : ObservableObject, IDisposable
     [ObservableProperty] private bool _isHidden;
     [ObservableProperty] private bool _isRecording;
     [ObservableProperty] private string _stateText = "Выключено";
+    [ObservableProperty] private string _stateDetails = "";
     [ObservableProperty] private string _backgroundText = "";
     [ObservableProperty] private string _poseText = "";
     [ObservableProperty] private string _recordText = "";
@@ -99,6 +100,8 @@ public sealed partial class VanishViewModel : ObservableObject, IDisposable
     public bool IsSnap => GestureController.NeedsMicrophone(Mode);
     public bool IsCustom => Mode == GestureMode.Custom;
     public bool HasTuning => IsMeme || IsSnap;
+
+    public string ModeTitle => Modes.First(m => m.Value == Mode).Title;
 
     public string ModeHint => Mode switch
     {
@@ -387,7 +390,8 @@ public sealed partial class VanishViewModel : ObservableObject, IDisposable
             StateText = "Загрузка нейросетей…";
             return;
         }
-        StateText = (s.Hidden ? "Вы невидимы" : "Вы видны") + $" · {s.Device}" + (s.MatteMs > 0 ? $", {s.MatteMs:F0} мс" : "");
+        StateText = s.Hidden ? "Вы невидимы" : "Вы видны";
+        StateDetails = $"Считает {s.Device}" + (s.MatteMs > 0 ? $", {s.MatteMs:F0} мс на кадр" : "");
         BackgroundText = s.Countdown is { } seconds ? $"Выйдите из кадра: {seconds}"
             : s.Coverage > 0.995 ? "Фон запомнен полностью"
             : $"Фон запомнен на {s.Coverage:P0}. Отойдите в сторону или нажмите «Запомнить фон»";

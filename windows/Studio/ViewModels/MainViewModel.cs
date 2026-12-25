@@ -85,10 +85,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     [ObservableProperty] private bool _hasVideo;
     [ObservableProperty] private string _statusText = "Отключено";
     [ObservableProperty] private string _statsText = "";
+    [ObservableProperty] private string _statsDetails = "";
     [ObservableProperty] private string _latencyText = "";
     [ObservableProperty] private Brush _latencyColor = Brushes.Gray;
     [ObservableProperty] private string _phoneText = "";
-    [ObservableProperty] private string _problem = "";
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(HasProblem))] private string _problem = "";
     [ObservableProperty] private string _cameraText = "Проверка…";
     [ObservableProperty] private bool _cameraReady;
     [ObservableProperty] private bool _usbServiceMissing;
@@ -97,6 +98,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     [ObservableProperty] private string _audioOutput = "";
     [ObservableProperty] private bool _minimizeToTray;
     [ObservableProperty] private bool _closeToTray;
+
+    /// <summary>Сообщение можно закрыть крестиком.</summary>
+    public bool HasProblem { get => Problem.Length > 0; set { if (!value) Problem = ""; } }
 
     public Brush StatusColor => IsConnected ? Brushes.LimeGreen : Brushes.Orange;
     public bool IsManual => SelectedTarget?.Kind == TargetKind.Manual;
@@ -200,7 +204,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     {
         if (!IsConnected) return;
         _source = (stats.SourceWidth, stats.SourceHeight);
-        StatsText = $"{stats.SourceWidth}×{stats.SourceHeight} · {stats.Fps:F0} fps · {stats.Mbps:F1} Мбит/с · {stats.Decoder}";
+        StatsText = $"{stats.SourceWidth}×{stats.SourceHeight} · {stats.Fps:F0} к/с";
+        StatsDetails = $"{stats.Mbps:F1} Мбит/с · {stats.Decoder}";
         LatencyText = stats.LatencyMs is { } ms ? $"Задержка {ms:F0} мс" : "";
         LatencyColor = stats.LatencyMs switch { < 100 => Brushes.LimeGreen, < 200 => Brushes.Gold, _ => Brushes.OrangeRed };
     }
