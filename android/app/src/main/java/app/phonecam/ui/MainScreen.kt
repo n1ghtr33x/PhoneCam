@@ -46,6 +46,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -54,8 +55,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -64,6 +67,8 @@ import app.phonecam.UiState
 import app.phonecam.protocol.CameraSettings
 import app.phonecam.protocol.CaptureOrientation
 import app.phonecam.protocol.Protocol
+import app.phonecam.protocol.Resolution
+import kotlinx.coroutines.delay
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -152,7 +157,7 @@ private fun StatusPanel(state: UiState) {
             Text(state.address?.let { "$it:${Protocol.PORT}" } ?: "Нет Wi-Fi, доступно подключение по USB",
                 color = Color.LightGray, style = MaterialTheme.typography.bodySmall)
         }
-        Text("${state.settings.resolution.title} · ${state.settings.fps} fps", color = Color.White, style = MaterialTheme.typography.bodySmall)
+        Text("${state.capture.title} · ${state.settings.fps} fps", color = Color.White, style = MaterialTheme.typography.bodySmall)
     }
 }
 
@@ -215,6 +220,12 @@ private fun SettingsSheet(state: UiState, engine: Engine, close: () -> Unit) {
             Choice("Ключевой кадр", listOf(1, 2), s.keyframeInterval, { "раз в $it с" }) { v -> change { it.copy(keyframeInterval = v) } }
             Choice("Ориентация", CaptureOrientation.entries, s.orientation, { it.title }) { v -> change { it.copy(orientation = v) } }
             Toggle("Зеркально", s.mirror) { v -> change { it.copy(mirror = v) } }
+            if (engine.canHighSpeed(s.lens)) {
+                Toggle("Скоростной 720p", state.highSpeed, engine::setHighSpeed)
+                Text("Задержка меньше, но картинка менее чёткая и темнее, а телефон греется сильнее.", style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            if (state.highSpeedFailed) Text("Телефон не включил скоростной режим, съёмка идёт как обычно.", color = MaterialTheme.colorScheme.error)
 
             Title("Изображение")
             Value("Зум", String.format(Locale.getDefault(), "%.1f×", s.zoom), s.zoom.toFloat(), 1f..maxOf(lens?.maxZoom?.toFloat() ?: 1f, 1.1f)) { v -> change { it.copy(zoom = v.toDouble()) } }
@@ -232,12 +243,37 @@ private fun SettingsSheet(state: UiState, engine: Engine, close: () -> Unit) {
             Title("Звук")
             Toggle("Передавать микрофон", s.audio) { v -> change { it.copy(audio = v) } }
 
+            Title("Диагностика")
+            val timings by produceState("") {
+                while (true) {
+                    value = engine.timings()
+                    delay(1000)
+                }
+            }
+            Text("Задержка в телефоне: $timings", Modifier.padding(vertical = 4.dp))
+            var modes by remember { mutableStateOf<String?>(null) }
+            TextButton({ modes = engine.cameraModes() }) { Text("Режимы камеры") }
+            if (lens?.formats?.any { it.resolution == Resolution.HD1080 && it.maxFps < 60 } == true)
+                TextButton(engine::probeFullHd60) { Text("Проверить 1080p 60 к/с") }
+            state.probe?.let { Text(it) }
+            modes?.let { CameraModes(it) { modes = null } }
+
             Title("Подключение")
             OutlinedTextField(state.deviceName, { engine.rename(it.take(40)) }, Modifier.fillMaxWidth(), label = { Text("Имя телефона") }, singleLine = true)
             Text("Адрес: ${state.address ?: "нет Wi-Fi"}, порт ${Protocol.PORT}", Modifier.padding(vertical = 12.dp))
             TextButton({ engine.forgetComputers() }) { Text("Забыть разрешённые компьютеры") }
         }
     }
+}
+
+@Composable
+private fun CameraModes(text: String, close: () -> Unit) {
+    val clipboard = LocalClipboardManager.current
+    AlertDialog(close,
+        title = { Text("Режимы камеры") },
+        text = { Text(text, Modifier.verticalScroll(rememberScrollState()), style = MaterialTheme.typography.bodySmall) },
+        confirmButton = { TextButton({ clipboard.setText(AnnotatedString(text)) }) { Text("Скопировать") } },
+        dismissButton = { TextButton(close) { Text("Закрыть") } })
 }
 
 @Composable

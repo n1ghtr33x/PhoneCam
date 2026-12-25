@@ -1,3 +1,5 @@
+using System.Net;
+using System.Net.Sockets;
 using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -104,6 +106,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     public void Start()
     {
+        RememberAddresses();
         _discovery.Start();
         _ = InstallCameraAsync();
         ConnectSelected();
@@ -214,9 +217,17 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     // ------------------------------------------------------------- подключение
 
+    private void RememberAddresses() => _discovery.KnownAddresses = new[] { _settings.LastAddress, _settings.ManualAddress.Split(':')[0] }
+        .Select(a => IPAddress.TryParse(a, out var ip) && ip.AddressFamily == AddressFamily.InterNetwork ? ip : null).OfType<IPAddress>().Distinct().ToList();
+
     private void RefreshTargets()
     {
         var known = _discovery.Snapshot;
+        if (known.Wifi is [var phone] && phone.Address.ToString() != _settings.LastAddress)
+        {
+            Save(_settings with { LastAddress = phone.Address.ToString() });
+            RememberAddresses();
+        }
         UsbServiceMissing = !known.UsbServiceAvailable;
         var list = new List<Choice<ConnectionTarget>> { new(ConnectionTarget.Auto, "Автоматически: USB, затем Wi-Fi") };
         list.AddRange(known.Usb.Select(d => new Choice<ConnectionTarget>(new(TargetKind.Usb, d.Udid), $"USB · iPhone …{d.Udid[^Math.Min(6, d.Udid.Length)..]}")));
@@ -266,6 +277,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 return;
             }
             Save(_settings with { ManualAddress = ManualAddress.Trim() });
+            RememberAddresses();
             target = new(TargetKind.Manual, parts[0], port);
         }
         IsActive = true;

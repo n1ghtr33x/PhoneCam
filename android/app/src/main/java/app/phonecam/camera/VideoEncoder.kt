@@ -7,6 +7,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.SystemClock
 import android.util.Log
 import android.view.Surface
 
@@ -27,6 +28,10 @@ class VideoEncoder(val width: Int, val height: Int, val fps: Int, val keyframeIn
     @Volatile private var released = false
 
     val input: Surface
+
+    /** От съёмки до готового сжатого кадра, мс, сглажено. */
+    @Volatile var encodedMs = 0.0
+        private set
 
     init {
         val callback = object : MediaCodec.Callback() {
@@ -103,6 +108,7 @@ class VideoEncoder(val width: Int, val height: Int, val fps: Int, val keyframeIn
             return
         }
         if (data.isEmpty()) return
+        encodedMs += ((SystemClock.elapsedRealtimeNanos() / 1000 - info.presentationTimeUs) / 1000.0 - encodedMs) * if (encodedMs == 0.0) 1.0 else 0.1
         val keyframe = info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0
         val config = synchronized(this) {
             parameterSets.takeIf { keyframe && configNeeded }?.also { configNeeded = false }
