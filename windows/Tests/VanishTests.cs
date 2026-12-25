@@ -142,6 +142,35 @@ public sealed unsafe class VanishEngineTests : IDisposable
         finally { NativeMethods.PcVanishDestroy(vanish); }
     }
 
+    /// <summary>Видна только узкая полоса у края: остальной фон должен получить её цвет, а не остаться серым.</summary>
+    [Theory]
+    [InlineData(0, 0, 80, Height), InlineData(Width - 80, 0, 80, Height), InlineData(0, 0, Width, 60), InlineData(0, Height - 60, Width, 60)]
+    public void FillsWholeBackgroundFromNarrowStrip(int left, int top, int width, int height)
+    {
+        const int mw = Width / 2, mh = Height / 2;
+        var matte = new float[mw * mh];
+        for (int y = 0; y < mh; y++)
+            for (int x = 0; x < mw; x++)
+                matte[y * mw + x] = x * 2 >= left && x * 2 < left + width && y * 2 >= top && y * 2 < top + height ? 0 : 1;
+        new Span<byte>(_pixels, Width * Height).Fill(200);
+        new Span<byte>(_pixels + Width * Height, Width * Height / 2).Fill(90);
+        var frame = new NativeFrame { Y = _pixels, Uv = _pixels + Width * Height, StrideY = Width, StrideUv = Width, Width = Width, Height = Height };
+        var result = new byte[Width * Height * 3 / 2];
+        nint vanish = NativeMethods.PcVanishCreate();
+        try
+        {
+            fixed (float* alpha = matte, options = new float[2])
+            fixed (byte* output = result)
+            {
+                for (int i = 0; i < 10; i++) Assert.InRange(NativeMethods.PcVanishLearn(vanish, frame, alpha, mw, mh, null, 0), 0, 0.2f);
+                Assert.Equal(0, NativeMethods.PcVanishRender(vanish, frame, alpha, mw, mh, null, 0, 0, options, 1, 3, output));
+            }
+        }
+        finally { NativeMethods.PcVanishDestroy(vanish); }
+        Assert.All(result.Take(Width * Height).Where((_, i) => i % 997 == 0), v => Assert.InRange(v, 196, 204));
+        Assert.All(result.Skip(Width * Height).Where((_, i) => i % 997 == 0), v => Assert.InRange(v, 86, 94));
+    }
+
     [Fact]
     public void WaitsForSoundBeforeSwitching()
     {

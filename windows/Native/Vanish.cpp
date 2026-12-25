@@ -299,9 +299,11 @@ private:
                 }
         });
         levels.push_back(std::move(first));
-        while (levels.size() < 6) {
+        // До одной точки: иначе в середине большой дыры цвету взяться неоткуда и она останется серой.
+        // Размер округляется вверх, чтобы не терять край.
+        while (levels.back().width > 1 || levels.back().height > 1) {
             const Level& p = levels.back();
-            Level next{std::max(1, p.width / 2), std::max(1, p.height / 2), {}};
+            Level next{(p.width + 1) / 2, (p.height + 1) / 2, {}};
             next.data.assign(size_t(next.width) * next.height * 4, 0.f);
             for (int y = 0; y < next.height; ++y)
                 for (int x = 0; x < next.width; ++x)
