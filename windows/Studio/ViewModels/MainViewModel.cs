@@ -131,7 +131,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             RequestPhoneAudio();
         };
         Vanish.Error += message => OnUi(() => Problem = message);
-        Vanish.HandsTracked += hands => OnUi(() => ShowHands(hands));
+        Vanish.HandsTracked += (hands, paths) => OnUi(() => ShowHands(hands, paths));
         _discovery.Changed += () => OnUi(RefreshTargets);
         _connection.StatusChanged += status =>
         {
@@ -289,19 +289,21 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         _connection.Connect(target);
     }
 
-    /// <summary>Кисти в долях превью: точки и узнана ли поза.</summary>
-    public event Action<IReadOnlyList<(Point[] Points, bool Known)>>? HandsMoved;
+    /// <summary>В долях превью: кисти (узнана ли поза) и пути своих жестов (записанный или след руки).</summary>
+    public event Action<IReadOnlyList<(Point[] Points, bool Known)>, IReadOnlyList<(Point[] Points, bool Recorded)>>? HandsMoved;
 
-    private void ShowHands(IReadOnlyList<Hand> hands)
+    private void ShowHands(IReadOnlyList<Hand> hands, IReadOnlyList<GesturePath> paths)
     {
-        if (_source.Width == 0) hands = [];
+        if (_source.Width == 0) (hands, paths) = ([], []);
         var options = Picture.Options;
         var tuning = Vanish.Tuning.Tuning;
-        HandsMoved?.Invoke(hands.Select(h => (h.Points.Select(p =>
+        Point[] Map(IEnumerable<System.Numerics.Vector2> points) => points.Select(p =>
         {
             var (x, y) = FrameLayout.ToOutput(p.X, p.Y, _source.Width, _source.Height, options);
             return new Point(x, y);
-        }).ToArray(), Poses.IsSnap(h, tuning) || Poses.Classify(h, tuning) != HandPose.None)).ToList());
+        }).ToArray();
+        HandsMoved?.Invoke(hands.Select(h => (Map(h.Points), Poses.IsSnap(h, tuning) || Poses.Classify(h, tuning) != HandPose.None)).ToList(),
+            paths.Select(p => (Map(p.Points), p.Recorded)).ToList());
     }
 
     /// <summary>Фокус по клику в превью; координаты 0…1.</summary>

@@ -216,6 +216,7 @@ public sealed record RecordedGesture
     public double MoveTolerance { get; init; } = 0.3;
     /// <summary>Насколько далеко от записанного места относительно лица можно начать и закончить; 3 и больше — где угодно.</summary>
     public double Zone { get; init; } = 1.2;
+    public const double AnyZone = 3;
 
     public int Hands => Shapes.Length;
 
@@ -264,6 +265,17 @@ public sealed record RecordedGesture
 }
 
 public readonly record struct GestureFrame(IReadOnlyList<Hand> Hands, double Time, FaceBox? Face = null);
+
+/// <summary>Линия для превью в долях кадра: записанный путь жеста или след руки.</summary>
+public sealed record GesturePath(Vector2[] Points, bool Recorded)
+{
+    /// <summary>След руки во время записи.</summary>
+    public static GesturePath Trail(IReadOnlyList<GestureFrame> frames) => new(GestureRecorder.Kept(frames).Select(f =>
+    {
+        var p = Motion.At(f.Hands, f.Time, null);
+        return new Vector2(p.X / f.Hands[0].Aspect, p.Y);
+    }).ToArray(), false);
+}
 
 /// <summary>Точка пути ладони: единица — высота кадра.</summary>
 internal readonly record struct PathPoint(float X, float Y, double Time, FaceBox? Face, bool PoseOk = false);
@@ -376,19 +388,38 @@ internal static class Motion
         return cost[n - 1, m - 1] / length[n - 1, m - 1];
     }
 
-    public static GestureMove? Record(IReadOnlyList<GestureFrame> kept)
+    /// <summary>Медиана трёх соседних: дрожание точек не считается движением.</summary>
+    private static PathPoint[] Smooth(IReadOnlyList<GestureFrame> kept)
     {
-        if (kept.Count < 4) return null;
-        float aspect = kept[0].Hands[0].Aspect;
         var raw = kept.Select(f => At(f.Hands, f.Time, f.Face)).ToArray();
-        // Медиана трёх соседних: дрожание точек не считается движением.
         float Median(int i, Func<PathPoint, float> get)
         {
             float a = get(raw[Math.Max(0, i - 1)]), b = get(raw[i]), c = get(raw[Math.Min(raw.Length - 1, i + 1)]);
             return Math.Max(Math.Min(a, b), Math.Min(Math.Max(a, b), c));
         }
-        var path = raw.Select((p, i) => p with { X = Median(i, q => q.X), Y = Median(i, q => q.Y) }).ToArray();
-        float extent = Extent(path.Select(p => new[] { p.X, p.Y }).ToArray());
+        return raw.Select((p, i) => p with { X = Median(i, q => q.X), Y = Median(i, q => q.Y) }).ToArray();
+    }
+
+    private static float Extent(IReadOnlyList<PathPoint> path) =>
+        path.Count == 0 ? 0 : Extent(path.Select(p => new[] { p.X, p.Y }).ToArray());
+
+    public static bool Moved(IReadOnlyList<GestureFrame> kept) => Extent(Smooth(kept)) >= MinExtent;
+
+    /// <summary>Рука прошла путь и замерла или ушла из кадра.</summary>
+    public static bool Stopped(IReadOnlyList<GestureFrame> kept, double now)
+    {
+        var path = Smooth(kept);
+        float extent = Extent(path);
+        if (Extent(path.Where(p => p.Time <= now - PauseMs).ToArray()) < Math.Max(MinExtent, extent * 0.9f)) return false;
+        return Extent(path.Where(p => p.Time >= now - PauseMs).ToArray()) < extent * 0.1f;
+    }
+
+    public static GestureMove? Record(IReadOnlyList<GestureFrame> kept)
+    {
+        if (kept.Count < 4) return null;
+        float aspect = kept[0].Hands[0].Aspect;
+        var path = Smooth(kept);
+        float extent = Extent(path);
         if (extent < MinExtent) return null; // рука стояла: это поза
         // Сравниваем с местом, где рука стояла, а не с соседним кадром: иначе дрожание сходит за движение.
         bool Still(PathPoint p, PathPoint q) => Vector2.Distance(new(p.X, p.Y), new(q.X, q.Y)) < extent * 0.1f;
@@ -402,7 +433,7 @@ internal static class Motion
             int still = i;
             while (still < last && Still(path[i], path[still + 1])) still++;
             if (path[still].Time - path[i].Time < PauseMs || !Long(first, i)) continue;
-            if (Extent(path[first..(i + 1)].Select(p => new[] { p.X, p.Y }).ToArray()) < extent * 0.5f) continue;
+            if (Extent(path[first..(i + 1)]) < extent * 0.5f) continue;
             last = i;
             break;
         }
@@ -423,17 +454,23 @@ internal static class Motion
 
 public static class GestureRecorder
 {
+    /// <summary>Кадры с самым частым числом рук.</summary>
+    internal static List<GestureFrame> Kept(IReadOnlyList<GestureFrame> frames)
+    {
+        var seen = frames.Where(f => f.Hands.Count > 0).ToList();
+        int hands = seen.Count(f => f.Hands.Count == 2) > seen.Count / 2.0 ? 2 : 1;
+        return seen.Where(f => f.Hands.Count == hands).ToList();
+    }
+
     /// <summary>
     /// Строит повтор по кадрам записи: берутся кадры с самым частым числом рук и медиана каждой точки, поэтому
     /// неудачный кадр не портит шаблон. null — руки не было видно.
     /// </summary>
     public static GestureTake? Take(IReadOnlyList<GestureFrame> frames)
     {
-        var seen = frames.Where(f => f.Hands.Count > 0).ToList();
-        if (seen.Count == 0) return null;
-        int hands = seen.Count(f => f.Hands.Count == 2) > seen.Count / 2.0 ? 2 : 1;
-        var kept = seen.Where(f => f.Hands.Count == hands).ToList();
+        var kept = Kept(frames);
         if (kept.Count == 0) return null;
+        int hands = kept[0].Hands.Count;
         var shapes = kept.Select(f => f.Hands.OrderBy(h => h.Points[0].X).Select(HandShape.From).ToArray()).ToList();
         float Median(IEnumerable<float> values)
         {
@@ -455,6 +492,8 @@ public sealed class GestureSession(RecordedGesture? existing = null)
     private const int MaxFailures = 3;
     /// <summary>В скольких кадрах повтора должна быть видна рука.</summary>
     private const int MinFrames = 5;
+    /// <summary>Трёх секунд хватает на круг и на «пока»; поза записывается быстрее.</summary>
+    private const double MaxTakeMs = 3000, PoseTakeMs = 1800;
     /// <summary>Повтор, который отличается сильнее, — это уже другой жест.</summary>
     private const double MaxDistance = 0.8;
     private readonly List<GestureTake> _takes = [];
@@ -463,6 +502,19 @@ public sealed class GestureSession(RecordedGesture? existing = null)
     public IReadOnlyList<GestureTake> Takes => _takes;
     public bool Done => _takes.Count == Total;
     public bool Failed => _failures == MaxFailures;
+
+    /// <summary>Повтор закончен: рука прошла путь и замерла, неподвижная поза показана или вышло время.</summary>
+    public bool Finished(IReadOnlyList<GestureFrame> frames)
+    {
+        if (frames.Count == 0) return false;
+        double now = frames[^1].Time, length = now - frames[0].Time;
+        if (length >= MaxTakeMs) return true;
+        var kept = GestureRecorder.Kept(frames);
+        if (kept.Count < MinFrames) return false;
+        // Движения ждём до конца: человек мог начать не сразу.
+        bool pose = existing is not null ? existing.Move is null : _takes.Count == 0 || _takes[0].Move is null;
+        return Motion.Stopped(kept, now) || pose && length >= PoseTakeMs && !Motion.Moved(kept);
+    }
 
     /// <summary>Добавляет повтор; возвращает, что не так, или null.</summary>
     public string? Add(IReadOnlyList<GestureFrame> frames)
@@ -499,7 +551,6 @@ public sealed class GestureSession(RecordedGesture? existing = null)
 /// </summary>
 public sealed class MoveTracker(RecordedGesture gesture, double cooldownMs = 1500)
 {
-    private const double AnyZone = 3;
     private static readonly double[] Spans = [0.6, 0.75, 0.9, 1.1, 1.3, 1.6];
     private readonly GestureMove[] _moves = gesture.Takes.Length > 0 ? gesture.Takes.Select(t => t.Move).OfType<GestureMove>().ToArray()
         : [gesture.Move ?? throw new ArgumentException("Жест записан без движения")];
@@ -510,6 +561,23 @@ public sealed class MoveTracker(RecordedGesture gesture, double cooldownMs = 150
     public double Match { get; private set; }
 
     public void Reset() => _path.Clear();
+
+    /// <summary>
+    /// Что нарисовать в превью: записанный путь от его места у лица, а без лица — от начала движения руки, и след руки.
+    /// </summary>
+    public IEnumerable<GesturePath> Paths(FaceBox? face, float aspect)
+    {
+        if (_path.Count == 0) yield break;
+        var move = _moves[^1];
+        float unit = move.Unit is { } recorded ? face?.Height ?? recorded : 1;
+        var start = face is not null && move.From is { } from
+            ? new Vector2((face.X + face.Width / 2) * aspect + from[0] * face.Height, face.Y + face.Height / 2 + from[1] * face.Height)
+            : new Vector2(_path[0].X, _path[0].Y);
+        var first = move.Path[0];
+        yield return new GesturePath(move.Path.Select(p =>
+            new Vector2((start.X + (p[0] - first[0]) * unit) / aspect, start.Y + (p[1] - first[1]) * unit)).ToArray(), true);
+        yield return new GesturePath(_path.Select(p => new Vector2(p.X / aspect, p.Y)).ToArray(), false);
+    }
 
     public bool Update(IReadOnlyList<Hand> hands, FaceBox? face, double now)
     {
@@ -551,7 +619,7 @@ public sealed class MoveTracker(RecordedGesture gesture, double cooldownMs = 150
         double match = Math.Max(0, 1 - best / gesture.MoveTolerance / 2);
         if (match > Match) (Match, _matchUntil) = (match, now + 2000);
         if (hit is null || best > gesture.MoveTolerance) return false;
-        if (nearest.From is { } from && nearest.To is { } to && gesture.Zone < AnyZone)
+        if (nearest.From is { } from && nearest.To is { } to && gesture.Zone < RecordedGesture.AnyZone)
         {
             bool Far(PathPoint p, float[] wanted)
             {

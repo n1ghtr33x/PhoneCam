@@ -317,7 +317,7 @@
                                         </ui:Button.Style>
                                     </ui:Button>
                                 </StackPanel>
-                                <TextBlock Style="{StaticResource Hint}" Text="Студия попросит показать жест 5 раз. После движения замрите на полсекунды, потом верните руку." />
+                                <TextBlock Style="{StaticResource Hint}" Text="Студия попросит показать жест 5 раз. Держите руку в кадре у начала жеста, после движения замрите на полсекунды и верните её обратно." />
                                 <TextBlock Style="{StaticResource Hint}" Foreground="{DynamicResource TextFillColorPrimaryBrush}" FontSize="16" AutomationProperties.LiveSetting="Polite" Text="{Binding RecordText}" />
                                 <ItemsControl ItemsSource="{Binding Gestures}" Focusable="False">
                                     <ItemsControl.ItemTemplate>
@@ -328,27 +328,48 @@
                                                         <ui:Button DockPanel.Dock="Right" Icon="{ui:SymbolIcon Delete24}" Command="{Binding RemoveCommand}" Margin="6,0,0,0" ToolTip="Удалить" AutomationProperties.Name="Удалить жест" />
                                                         <ui:TextBox Text="{Binding Name, UpdateSourceTrigger=PropertyChanged}" MaxLength="40" AutomationProperties.Name="Название жеста" />
                                                     </DockPanel>
-                                                    <DockPanel Margin="0,8,0,8">
-                                                        <ui:Button DockPanel.Dock="Right" Content="Дозаписать" Command="{Binding RecordMoreCommand}" Margin="8,0,0,0" ToolTip="Ещё 5 повторов, если жест узнаётся не всегда">
-                                                            <ui:Button.Style>
-                                                                <Style TargetType="ui:Button" BasedOn="{StaticResource {x:Type ui:Button}}">
-                                                                    <Style.Triggers>
-                                                                        <DataTrigger Binding="{Binding DataContext.IsRecording, RelativeSource={RelativeSource AncestorType=ItemsControl}}" Value="True">
-                                                                            <Setter Property="IsEnabled" Value="False" />
-                                                                        </DataTrigger>
-                                                                        <DataTrigger Binding="{Binding DataContext.IsReady, RelativeSource={RelativeSource AncestorType=ItemsControl}}" Value="False">
-                                                                            <Setter Property="IsEnabled" Value="False" />
-                                                                        </DataTrigger>
-                                                                    </Style.Triggers>
-                                                                </Style>
-                                                            </ui:Button.Style>
-                                                        </ui:Button>
-                                                        <TextBlock Style="{StaticResource Hint}" Margin="0" VerticalAlignment="Center" Text="{Binding Kind}" />
+                                                    <TextBlock Style="{StaticResource Hint}" Margin="0,6,0,0" Text="{Binding Kind}" />
+                                                    <StackPanel Orientation="Horizontal" Margin="0,8,0,8">
+                                                        <StackPanel.Style>
+                                                            <Style TargetType="StackPanel">
+                                                                <Style.Triggers>
+                                                                    <DataTrigger Binding="{Binding DataContext.IsRecording, RelativeSource={RelativeSource AncestorType=ItemsControl}}" Value="True">
+                                                                        <Setter Property="IsEnabled" Value="False" />
+                                                                    </DataTrigger>
+                                                                    <DataTrigger Binding="{Binding DataContext.IsReady, RelativeSource={RelativeSource AncestorType=ItemsControl}}" Value="False">
+                                                                        <Setter Property="IsEnabled" Value="False" />
+                                                                    </DataTrigger>
+                                                                </Style.Triggers>
+                                                            </Style>
+                                                        </StackPanel.Style>
+                                                        <ui:Button Content="Дозаписать" Command="{Binding RecordMoreCommand}" ToolTip="Ещё 5 повторов, если жест узнаётся не всегда" />
+                                                        <ui:Button Content="Записать заново" Command="{Binding RecordAgainCommand}" Margin="8,0,0,0" ToolTip="Заменить повторы новыми, название и настройки останутся" />
+                                                    </StackPanel>
+                                                    <DockPanel ToolTip="Жест срабатывает от 50 %">
+                                                        <TextBlock DockPanel.Dock="Right" Text="{Binding Match, StringFormat={}{0:P0}, ConverterCulture=ru-RU}" />
+                                                        <TextBlock Text="Совпадение" Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
                                                     </DockPanel>
+                                                    <ProgressBar Maximum="1" Value="{Binding Match, Mode=OneWay}" Margin="0,6,0,12" AutomationProperties.Name="Совпадение">
+                                                        <ProgressBar.Style>
+                                                            <Style TargetType="ProgressBar" BasedOn="{StaticResource {x:Type ProgressBar}}">
+                                                                <Style.Triggers>
+                                                                    <DataTrigger Binding="{Binding IsMatched}" Value="True">
+                                                                        <Setter Property="Foreground" Value="{DynamicResource SystemFillColorSuccessBrush}" />
+                                                                    </DataTrigger>
+                                                                </Style.Triggers>
+                                                            </Style>
+                                                        </ProgressBar.Style>
+                                                    </ProgressBar>
                                                     <ComboBox ItemsSource="{x:Static vm:GestureItemViewModel.Actions}" DisplayMemberPath="Title" SelectedValuePath="Value" SelectedValue="{Binding Action}" AutomationProperties.Name="Что делает жест" />
                                                     <local:LabeledSlider Label="Строгость позы" Format="{}{0:P0}" Minimum="0" Maximum="1" Step="0.02" Value="{Binding Strictness}" />
                                                     <local:LabeledSlider Label="Точность движения" Format="{}{0:P0}" Minimum="0" Maximum="1" Step="0.02" Value="{Binding MotionAccuracy}" Visibility="{Binding HasMotion, Converter={StaticResource BoolToVisibility}}" />
                                                     <local:LabeledSlider Label="Держать" Format="{}{0:F0} мс" Minimum="0" Maximum="1500" Step="50" Value="{Binding Hold}" Visibility="{Binding HasMotion, Converter={StaticResource InverseBoolToVisibility}}" />
+                                                    <Expander Style="{StaticResource MoreExpander}" Margin="0,8,0,0">
+                                                        <StackPanel>
+                                                            <local:LabeledSlider Label="Наклон кисти" Format="{}±{0:F0}°" Minimum="5" Maximum="90" Step="5" Value="{Binding Tilt}" />
+                                                            <local:LabeledSlider Label="Место относительно лица" Format="{Binding ZoneFormat}" Minimum="0.4" Maximum="3" Step="0.1" Value="{Binding Zone}" Visibility="{Binding HasZone, Converter={StaticResource BoolToVisibility}}" />
+                                                        </StackPanel>
+                                                    </Expander>
                                                 </StackPanel>
                                             </Border>
                                         </DataTemplate>
@@ -397,7 +418,7 @@
                                     <local:LabeledSlider Label="Громкость для собеседников" Format="{}{0:P0}" Minimum="0" Maximum="2" Step="0.05" Value="{Binding CallVolume}" />
                                     <TextBlock Style="{StaticResource Hint}" Text="Собеседники услышат звук, если на вкладке «Звук» выбран VB-Cable." />
                                     <local:LabeledSlider Label="Запомнить фон через" Format="{}{0:0.#} с" Minimum="1" Maximum="15" Step="0.5" Value="{Binding RememberSeconds}" />
-                                    <CheckBox Content="Рисовать руки поверх видео" IsChecked="{Binding ShowHands}" Margin="0,8,0,0" ToolTip="Видно только в студии, в камеру не попадает" />
+                                    <CheckBox Content="Рисовать руки и путь жеста поверх видео" IsChecked="{Binding ShowHands}" Margin="0,8,0,0" ToolTip="Видно только в студии, в камеру не попадает" />
                                 </StackPanel>
                             </Expander>
                             <TextBlock Style="{StaticResource Hint}" Text="Телефон должен стоять неподвижно. Это эффект, а не защита: при резком движении часть силуэта может мелькнуть." />

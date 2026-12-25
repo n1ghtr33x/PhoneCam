@@ -23,6 +23,21 @@ public sealed class GestureController
     private double? _soundAt;
     private string _note = "", _progress = "", _pose = "";
 
+    private IReadOnlyDictionary<string, double> _matches = new Dictionary<string, double>();
+    private IReadOnlyList<GesturePath> _paths = [];
+
+    /// <summary>Сходство каждого своего жеста по его Id: срабатывает от 0,5.</summary>
+    public IReadOnlyDictionary<string, double> Matches
+    {
+        get { lock (_lock) return _matches; }
+    }
+
+    /// <summary>Пути своих жестов с движением для превью.</summary>
+    public IReadOnlyList<GesturePath> Paths
+    {
+        get { lock (_lock) return _paths; }
+    }
+
     public GestureController()
     {
         _meme = new HoldTracker((h, _, face) => Poses.IsMeme(h, face, _tuning), () =>
@@ -49,6 +64,7 @@ public sealed class GestureController
                 _motion.Reset();
                 _soundAt = null;
                 (_note, _progress) = ("", "");
+                (_matches, _paths) = (new Dictionary<string, double>(), []);
             }
             if (gestures.SequenceEqual(_gestures)) return;
             _gestures = gestures.ToList();
@@ -87,16 +103,18 @@ public sealed class GestureController
     private bool UpdateCustom(IReadOnlyList<Hand> hands, FaceBox? face, double now, bool hidden)
     {
         bool result = false;
-        double best = 0;
-        string name = "";
+        var matches = new Dictionary<string, double>();
+        var paths = new List<GesturePath>();
         foreach (var (gesture, move, update) in _custom)
         {
             bool fired = update(hands, face, now);
-            double score = move?.Match ?? gesture.Score(hands);
-            if (score > best) (best, name) = (score, gesture.Name);
+            matches[gesture.Id] = move?.Match ?? gesture.Score(hands);
+            // Без руки в кадре путь только загораживал бы превью.
+            if (move is not null && hands.Count > 0) paths.AddRange(move.Paths(face, hands[0].Aspect));
             result |= fired && (gesture.Action == GestureAction.Both || gesture.Action == GestureAction.Vanish == !hidden);
         }
-        _progress = best >= 0.25 ? $"{name}: {best:P0}" : "";
+        _progress = "";
+        (_matches, _paths) = (matches, paths);
         return result;
     }
 

@@ -39,8 +39,9 @@ public sealed partial class VanishViewModel : ObservableObject, IDisposable
     [ObservableProperty] private bool _isReady;
     [ObservableProperty] private bool _isHidden;
     [ObservableProperty] private bool _isRecording;
-    /// <summary>Жест, который дозаписывают; null — записывается новый.</summary>
+    /// <summary>Жест, который дозаписывают или записывают заново; null — записывается новый.</summary>
     private GestureItemViewModel? _recordingItem;
+    private bool _recordingAgain;
     [ObservableProperty] private string _stateText = "Выключено";
     [ObservableProperty] private string _stateDetails = "";
     [ObservableProperty] private string _backgroundText = "";
@@ -73,7 +74,11 @@ public sealed partial class VanishViewModel : ObservableObject, IDisposable
 
         _engine.StatusChanged += s => _dispatcher.BeginInvoke(() => Show(s));
         _engine.Switching = StartSound;
-        _engine.HandsTracked += hands => HandsTracked?.Invoke(_engine.Options is { Enabled: true, ShowHands: true } ? hands : []);
+        _engine.HandsTracked += (hands, paths) =>
+        {
+            bool show = _engine.Options is { Enabled: true, ShowHands: true };
+            HandsTracked?.Invoke(show ? hands : [], show ? paths : []);
+        };
         _engine.Recorded += (takes, problem) => _dispatcher.BeginInvoke(() => GestureRecorded(takes, problem));
         _engine.Error += message => Error?.Invoke(message);
         _sounds.Error += message => Error?.Invoke(message);
@@ -85,8 +90,8 @@ public sealed partial class VanishViewModel : ObservableObject, IDisposable
 
     public event Action<VanishOptions>? Changed;
     public event Action<string>? Error;
-    /// <summary>Кисти, которые нужно нарисовать поверх превью. Приходит на фоновом потоке.</summary>
-    public event Action<IReadOnlyList<Hand>>? HandsTracked;
+    /// <summary>Кисти и пути жестов, которые нужно нарисовать поверх превью. Приходит на фоновом потоке.</summary>
+    public event Action<IReadOnlyList<Hand>, IReadOnlyList<GesturePath>>? HandsTracked;
 
     public VanishEngine Engine => _engine;
     public TuningViewModel Tuning { get; }
@@ -152,7 +157,7 @@ public sealed partial class VanishViewModel : ObservableObject, IDisposable
                     _engine.CancelRecording();
                     (IsReady, IsHidden, IsRecording) = (false, false, false);
                     (StateText, BackgroundText, PoseText, RecordText) = ("Выключено", "", "", "");
-                    HandsTracked?.Invoke([]);
+                    HandsTracked?.Invoke([], []);
                 }
                 UpdateMicrophone();
                 Apply();
@@ -162,7 +167,7 @@ public sealed partial class VanishViewModel : ObservableObject, IDisposable
                 Apply();
                 break;
             case nameof(ShowHands):
-                HandsTracked?.Invoke([]);
+                HandsTracked?.Invoke([], []);
                 Apply();
                 break;
             case nameof(Volume) or nameof(CallVolume) or nameof(RememberSeconds):
@@ -194,15 +199,15 @@ public sealed partial class VanishViewModel : ObservableObject, IDisposable
             _engine.CancelRecording();
             (IsRecording, RecordText) = (false, "Запись остановлена, ничего не сохранено.");
         }
-        else Record(null);
+        else Record(null, false);
     }
 
-    private void Record(GestureItemViewModel? item)
+    private void Record(GestureItemViewModel? item, bool again)
     {
         if (IsRecording || !IsReady) return;
-        _recordingItem = item;
+        (_recordingItem, _recordingAgain) = (item, again);
         IsRecording = true;
-        _engine.RecordGesture(item?.Gesture);
+        _engine.RecordGesture(again ? null : item?.Gesture);
     }
 
     private void GestureRecorded(IReadOnlyList<GestureTake>? takes, string problem)
@@ -219,8 +224,10 @@ public sealed partial class VanishViewModel : ObservableObject, IDisposable
             int index = Gestures.IndexOf(item);
             RecordText = "";
             if (index < 0) return; // жест удалили во время записи
-            RecordText = $"Повторы добавлены к жесту «{item.Name}».";
-            Gestures[index] = CreateItem(item.Gesture.WithTakes(takes));
+            RecordText = _recordingAgain ? $"Жест «{item.Name}» записан заново." : $"Повторы добавлены к жесту «{item.Name}».";
+            // Название, действие и настройки остаются; старые повторы уходят, только если жест записан заново.
+            var gesture = _recordingAgain ? item.Gesture with { Takes = [], Shapes = [], Move = null } : item.Gesture;
+            Gestures[index] = CreateItem(gesture.WithTakes(takes));
         }
         else
         {
@@ -425,6 +432,7 @@ public sealed partial class VanishViewModel : ObservableObject, IDisposable
             : $"Фон запомнен на {s.Coverage:P0}. Отойдите в сторону или нажмите «Запомнить фон»";
         PoseText = s.Pose.Length == 0 ? "" : "В кадре: " + s.Pose + (s.Progress.Length > 0 ? " · " + s.Progress : "");
         if (IsRecording && s.Record is { } text) RecordText = text;
+        foreach (var gesture in Gestures) gesture.Match = IsRecording ? 0 : s.Matches.GetValueOrDefault(gesture.Id);
     }
 
     public void Dispose()

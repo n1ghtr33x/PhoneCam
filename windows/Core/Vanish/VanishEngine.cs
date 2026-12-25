@@ -82,8 +82,9 @@ public sealed record Transition(VanishEffect Effect, int DurationMs, IReadOnlyDi
 /// <param name="Progress">Как продвигается жест: щелчок, удержание, совпадение.</param>
 /// <param name="Countdown">Секунды до запоминания фона или null.</param>
 /// <param name="Record">Что сейчас делать при записи жеста или null.</param>
+/// <param name="Matches">Сходство своих жестов, см. GestureController.Matches.</param>
 public sealed record VanishStatus(bool Ready, bool Hidden, double Coverage, string Pose, string Progress, int? Countdown,
-    string? Record, string Device, double MatteMs);
+    string? Record, string Device, double MatteMs, IReadOnlyDictionary<string, double> Matches);
 
 /// <summary>
 /// Стоит между декодером и обработкой картинки. Пока человек виден, кадры проходят нетронутыми, а фоновый
@@ -92,7 +93,7 @@ public sealed record VanishStatus(bool Ready, bool Hidden, double Coverage, stri
 public sealed unsafe class VanishEngine : IDisposable
 {
     private const int MaxSide = 1920;
-    private const double RecordDelayMs = 3000, RecordMs = 1800, RecordPauseMs = 1700, FaceIntervalMs = 100;
+    private const double RecordDelayMs = 3000, RecordPauseMs = 1700, FaceIntervalMs = 100;
     /// <summary>Фон учится непрерывно, но видеокарту не стоит занимать на каждом кадре.</summary>
     private static readonly TimeSpan LearnInterval = TimeSpan.FromMilliseconds(60);
     /// <summary>Первые маски пропускаются: сеть и экспозиция камеры ещё устанавливаются.</summary>
@@ -153,8 +154,8 @@ public sealed unsafe class VanishEngine : IDisposable
     public event Action<string>? Error;
     /// <summary>Запись жеста закончена: повторы или null и причина, почему не вышло.</summary>
     public event Action<IReadOnlyList<GestureTake>?, string>? Recorded;
-    /// <summary>Кисти в очередном кадре; пустой список — рук нет.</summary>
-    public event Action<IReadOnlyList<Hand>>? HandsTracked;
+    /// <summary>Кисти в очередном кадре (пустой список — рук нет) и пути своих жестов.</summary>
+    public event Action<IReadOnlyList<Hand>, IReadOnlyList<GesturePath>>? HandsTracked;
 
     /// <summary>Вызывается перед переходом: true — исчезает. Возвращает, сколько миллисекунд подождать, чтобы попасть в звук.</summary>
     public Func<bool, double>? Switching { get; set; }
@@ -442,7 +443,6 @@ public sealed unsafe class VanishEngine : IDisposable
         double time = _backgroundTime;
         var hands = _hands!.Track(frame);
         _handPoints = hands.SelectMany(h => h.Points).SelectMany(p => new[] { p.X, p.Y }).ToArray();
-        HandsTracked?.Invoke(hands);
         if (_faceFinder is { } finder && (record is not null || _gestures.NeedsFace) && time - _lastFace >= FaceIntervalMs)
         {
             _lastFace = time;
@@ -450,17 +450,20 @@ public sealed unsafe class VanishEngine : IDisposable
         }
         if (record is null)
         {
-            if (_gestures.Update(hands, _face, time, _hidden)) Toggle();
+            bool fired = _gestures.Update(hands, _face, time, _hidden);
+            HandsTracked?.Invoke(hands, _gestures.Paths);
+            if (fired) Toggle();
             return;
         }
         // Во время записи жесты не срабатывают.
+        HandsTracked?.Invoke(hands, [GesturePath.Trail(_recorded)]);
         lock (_recordLock)
         {
             if (_record != record || time < _recordStart) return;
             _recorded.Add(new GestureFrame(hands, time, _face));
             // Первый кадр повтора: «показывайте» должно появиться сразу.
             if (_recorded.Count == 1) _lastStatus = default;
-            if (time < _recordStart + RecordMs) return;
+            if (!record.Finished(_recorded)) return;
             string? problem = record.Add(_recorded);
             _recorded = [];
             if (record.Done || record.Failed)
@@ -495,7 +498,7 @@ public sealed unsafe class VanishEngine : IDisposable
         }
         var (pose, progress) = _options.Mode == GestureMode.Off ? ("", "") : _gestures.Describe();
         StatusChanged?.Invoke(new VanishStatus(_ready, _hidden, Math.Max(0, _coverage), pose, progress, countdown, record,
-            _matting?.Device ?? "", _matteMs));
+            _matting?.Device ?? "", _matteMs, _gestures.Matches));
     }
 
     private void Fail(Exception e)

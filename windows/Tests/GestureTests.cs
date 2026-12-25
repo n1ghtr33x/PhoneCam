@@ -249,6 +249,42 @@ public class GestureTests
         Assert.True(move.Path[^1][0] - move.Path[0][0] > move.Extent * 0.9);
     }
 
+    /// <summary>Повтор заканчивается сам, когда рука замерла; длинное «пока» успевает записаться целиком.</summary>
+    [Fact]
+    public void TakeFinishesOnItsOwn()
+    {
+        static double End(GestureSession session, IReadOnlyList<GestureFrame> frames) =>
+            frames[Enumerable.Range(1, frames.Count).First(n => n == frames.Count || session.Finished(frames.Take(n).ToList())) - 1].Time;
+        static GestureFrame[] Still(double ms) => Swing(ms, size: 0);
+        Assert.InRange(End(new(), Swing(450, back: true)), 1000, 1550);      // до обратного пути
+        Assert.InRange(End(new(), Swing(450).Where(f => f.Time < 1000).Concat(Enumerable.Range(0, 60).Select(i => new GestureFrame(None, 1000 + i * 33))).ToArray()), 1300, 1600); // ушла из кадра
+        Assert.InRange(End(new(), Still(5000)), 1800, 1850);                 // поза
+        var motion = new GestureSession(TrainedSwing());
+        Assert.InRange(End(motion, Still(5000)), 3000, 3050);                // движения ждём дольше
+        var wave = Enumerable.Range(0, 88).Select(i => new GestureFrame([MakeHand(0.5f + 0.2f * MathF.Sin(i * 33 / 700f * MathF.PI), Open)], i * 33)).ToArray();
+        Assert.True(End(new(), wave) > 2800);
+        Assert.True(GestureRecorder.Take(wave)!.Move!.DurationMs > 2600);
+    }
+
+    /// <summary>Записанный путь рисуется от своего места у лица, след — там, где прошла рука.</summary>
+    [Fact]
+    public void PathsFollowFaceAndHand()
+    {
+        FaceBox face = new(0.45f, 0.1f, 0.1f, 0.2f), moved = face with { X = 0.55f };
+        GestureFrame[] At(FaceBox f) => Swing(450).Select(x => x with { Face = f }).ToArray();
+        var controller = new GestureController();
+        var g = Trained(At(face), At(face));
+        controller.Configure(GestureMode.Custom, Tuning, [g]);
+        foreach (var f in At(moved).Take(20)) controller.Update(f.Hands, f.Face, f.Time, false);
+        var recorded = Assert.Single(controller.Paths, p => p.Recorded).Points;
+        var trail = Assert.Single(controller.Paths, p => !p.Recorded).Points;
+        Assert.InRange(recorded[^1].X - recorded[0].X, 0.27f, 0.36f);
+        Assert.InRange(recorded[0].X - trail[0].X, 0.09f, 0.14f); // лицо сдвинулось на 0,1, путь вместе с ним
+        Assert.InRange(controller.Matches[g.Id], 0, 1);
+        controller.Update([], moved, 5000, false);
+        Assert.Empty(controller.Paths);
+    }
+
     [Fact]
     public void SessionRejectsBadTakes()
     {
