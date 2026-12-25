@@ -56,6 +56,7 @@ class CameraController(context: Context, private val listener: Listener) {
     private var lens: CameraLens? = null
     private var output: Surface? = null
     private var settings = CameraSettings()
+    private var lowLatency = false
     private var device: CameraDevice? = null
     private var session: CameraCaptureSession? = null
     private var opening = false
@@ -63,12 +64,13 @@ class CameraController(context: Context, private val listener: Listener) {
     private var focusRegion: MeteringRectangle? = null
 
     /** Открывает камеру или переключает её. Размер кадра задаёт поверхность. */
-    fun open(lens: CameraLens, output: Surface, settings: CameraSettings) = handler.post {
+    fun open(lens: CameraLens, output: Surface, settings: CameraSettings, lowLatency: Boolean) = handler.post {
         wanted = true
         val sameCamera = this.lens?.cameraId == lens.cameraId && device != null
         this.lens = lens
         this.output = output
         this.settings = settings
+        this.lowLatency = lowLatency
         focusRegion = null
         if (sameCamera) createSession() else {
             closeDevice()
@@ -215,7 +217,9 @@ class CameraController(context: Context, private val listener: Listener) {
         val lens = lens ?: return null
         val c = lens.characteristics
         val s = settings
-        return camera.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply {
+        // Режим записи обрабатывает кадр дольше ради качества, режим превью отдаёт его быстрее.
+        val template = if (lowLatency) CameraDevice.TEMPLATE_PREVIEW else CameraDevice.TEMPLATE_RECORD
+        return camera.createCaptureRequest(template).apply {
             addTarget(output ?: return null)
             set(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_AUTO)
             set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_ON)
@@ -297,6 +301,30 @@ class CameraController(context: Context, private val listener: Listener) {
     }
 
     // ------------------------------------------------------------- возможности
+
+    /** Что телефон сообщает о своих камерах: по этому списку видно, доступны ли приложениям 60 к/с. */
+    fun describeModes(): String = manager.cameraIdList.joinToString("\n\n") { id ->
+        val c = manager.getCameraCharacteristics(id)
+        val map = c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+        val side = if (c.get(CameraCharacteristics.LENS_FACING) == CameraMetadata.LENS_FACING_FRONT) "фронтальная" else "задняя"
+        val rates = c.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)?.joinToString { "${it.lower}–${it.upper}" }
+        val sizes = Resolution.entries.mapNotNull { r ->
+            val size = Size(r.width, r.height)
+            if (map?.getOutputSizes(SurfaceTexture::class.java)?.contains(size) != true) return@mapNotNull null
+            val frame = map.getOutputMinFrameDuration(SurfaceTexture::class.java, size)
+            "${r.title} до ${if (frame > 0) (1e9 / frame).roundToInt() else "?"}"
+        }
+        val fast = map?.highSpeedVideoSizes?.joinToString { size ->
+            "${size.width}×${size.height}: " + map.getHighSpeedVideoFpsRangesFor(size).joinToString("/") { "${it.lower}–${it.upper}" }
+        }
+        """
+            Камера $id, $side
+            Частоты: ${rates ?: "нет"}
+            Размеры: ${sizes.joinToString().ifEmpty { "нет" }}
+            Скоростной режим: ${fast.orEmpty().ifEmpty { "нет" }}
+            Уровень ${c.get(CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL)}, очередь до ${c.get(CameraCharacteristics.REQUEST_PIPELINE_MAX_DEPTH)} кадров, часы ${c.get(CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE)}
+        """.trimIndent()
+    }
 
     private fun findLenses(): List<CameraLens> {
         val cameras = manager.cameraIdList.mapNotNull { id ->

@@ -251,6 +251,33 @@ class StreamingTest {
         }
     }
 
+    /** Переключатель перезапускает камеру и кодер на ходу: видео должно продолжиться в обе стороны. */
+    @Test fun lowLatencyKeepsVideoAndModesAreListed() {
+        ActivityScenario.launch(MainActivity::class.java).use {
+            connect()
+            until("welcome", done = control("welcome"))
+            frames(5)
+            waitForUi("start2", By.desc("Настройки"))
+            device.findObject(By.desc("Настройки")).click()
+            for (state in listOf(true, false)) {
+                waitForUi("latency-$state", By.desc("Низкая задержка"))
+                device.findObject(By.desc("Низкая задержка")).click()
+                until("новая конфигурация") { it.type == Protocol.VIDEO_CONFIG }
+                val key = until("ключевой кадр") { it.type == Protocol.VIDEO_FRAME }
+                assertEquals(Protocol.FLAG_KEYFRAME, key.flags)
+                frames(10)
+            }
+            repeat(4) {
+                if (!device.hasObject(By.text("Режимы камеры"))) device.swipe(device.displayWidth / 2, device.displayHeight * 3 / 4,
+                    device.displayWidth / 2, device.displayHeight / 3, 30)
+            }
+            waitForUi("timings", By.textContains("сжатие"))
+            device.findObject(By.text("Режимы камеры")).click()
+            waitForUi("modes", By.textContains("Частоты:"))
+            send(JSONObject().put("type", "bye"))
+        }
+    }
+
     private fun assertDecodes(parameterSets: ByteArray, frame: ByteArray) {
         val decoder = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
         try {

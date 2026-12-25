@@ -8,6 +8,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
+import android.hardware.camera2.CameraAccessException
 import android.net.ConnectivityManager
 import android.net.LinkProperties
 import android.net.Network
@@ -58,6 +59,7 @@ data class UiState(
     val cameraGranted: Boolean = false,
     /** Нужно спросить разрешение на микрофон. */
     val askMicrophone: Boolean = false,
+    val lowLatency: Boolean = false,
 ) {
     val lens: LensCapability? get() = lenses.firstOrNull { it.lens == settings.lens }
 }
@@ -99,7 +101,7 @@ class Engine private constructor(private val context: Context) : StreamServer.Li
                 null
             }
         } ?: CameraSettings()
-        mutableState.update { it.copy(settings = saved.copy(dimScreen = false, torch = 0.0)) }
+        mutableState.update { it.copy(settings = saved.copy(dimScreen = false, torch = 0.0), lowLatency = preferences.getBoolean("lowLatency", false)) }
         observeBattery()
         observeNetwork()
         if (Build.VERSION.SDK_INT >= 29) {
@@ -207,6 +209,26 @@ class Engine private constructor(private val context: Context) : StreamServer.Li
         refresh()
     }
 
+    /** Хранится только на телефоне: студия об этой настройке не знает. */
+    fun setLowLatency(value: Boolean) {
+        mutableState.update { it.copy(lowLatency = value) }
+        preferences.edit().putBoolean("lowLatency", value).apply()
+        refresh()
+    }
+
+    /** Сколько времени кадр проводит в телефоне. */
+    fun timings(): String {
+        val gl = renderer?.takeIf { openedFormat != null } ?: return "камера выключена"
+        val ready = encoder?.encodedMs?.takeIf { it > 0 } ?: return "камера %.0f мс".format(gl.cameraMs)
+        return "камера %.0f мс, сжатие %.0f мс".format(gl.cameraMs, ready - gl.cameraMs)
+    }
+
+    fun cameraModes(): String = try {
+        "${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE}\n\n" + (camera?.describeModes() ?: "Камера выключена")
+    } catch (e: CameraAccessException) {
+        "Камера недоступна: ${e.message}"
+    }
+
     fun rename(name: String) {
         mutableState.update { it.copy(deviceName = name) }
         preferences.edit().putString("name", name).apply()
@@ -292,7 +314,7 @@ class Engine private constructor(private val context: Context) : StreamServer.Li
         }
     }
 
-    private var openedFormat: Triple<CameraLens, Int, Int>? = null
+    private var openedFormat: List<Any>? = null
 
     private fun startCamera() {
         val controller = camera ?: CameraController(context, this).also { created ->
@@ -303,7 +325,7 @@ class Engine private constructor(private val context: Context) : StreamServer.Li
         val s = current.settings
         val lens = controller.lenses.firstOrNull { it.lens == s.lens } ?: return
         val gl = renderer ?: GlRenderer().also { renderer = it }
-        val format = Triple(lens, s.resolution.width, s.fps)
+        val format = listOf(lens, s.resolution.width, s.fps, current.lowLatency)
         if (format == openedFormat) {
             controller.update(s)
             return
@@ -312,7 +334,7 @@ class Engine private constructor(private val context: Context) : StreamServer.Li
         openLens = lens
         gl.timestampOffsetNs = CameraController.clockOffsetNs(lens.characteristics)
         gl.configureInput(s.resolution.width, s.resolution.height, lens.isFront)
-        controller.open(lens, gl.input, s)
+        controller.open(lens, gl.input, s, current.lowLatency)
         updatePreview()
         if (orientation.canDetectOrientation()) orientation.enable()
         server?.update(snapshot())
@@ -341,12 +363,13 @@ class Engine private constructor(private val context: Context) : StreamServer.Li
         val rotation = s.orientation.degrees ?: deviceRotation
         val (w, h) = outputSize(lens, rotation)
         var active = encoder
-        if (active == null || active.width != w || active.height != h || active.fps != s.fps || active.keyframeInterval != s.keyframeInterval) {
+        if (active == null || active.width != w || active.height != h || active.fps != s.fps || active.keyframeInterval != s.keyframeInterval ||
+            active.lowLatency != current.lowLatency) {
             gl.setEncoder(null, 0, 0, 0, false)
             active?.release()
             encoderView = null
             active = try {
-                VideoEncoder(w, h, s.fps, s.keyframeInterval, if (bitrate > 0) bitrate else s.bitrateKbps * 1000, this)
+                VideoEncoder(w, h, s.fps, s.keyframeInterval, current.lowLatency, if (bitrate > 0) bitrate else s.bitrateKbps * 1000, this)
             } catch (e: IllegalStateException) {
                 encoderFailed(e.message ?: "Кодер не запустился")
                 return

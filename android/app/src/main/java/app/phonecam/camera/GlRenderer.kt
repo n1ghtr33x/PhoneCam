@@ -12,6 +12,7 @@ import android.opengl.GLES20
 import android.opengl.Matrix
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.SystemClock
 import android.util.Log
 import android.view.Surface
 import java.nio.ByteBuffer
@@ -48,6 +49,10 @@ class GlRenderer {
 
     /** Часы камеры → elapsedRealtime, нс. */
     @Volatile var timestampOffsetNs = 0L
+
+    /** От съёмки до получения кадра приложением, мс, сглажено. */
+    @Volatile var cameraMs = 0.0
+        private set
 
     init {
         val ready = CountDownLatch(1)
@@ -182,6 +187,7 @@ class GlRenderer {
         EGL14.eglMakeCurrent(display, idle, idle, context)
         surfaceTexture.updateTexImage()
         surfaceTexture.getTransformMatrix(cameraMatrix)
+        cameraMs += ((SystemClock.elapsedRealtimeNanos() - surfaceTexture.timestamp - timestampOffsetNs) / 1e6 - cameraMs) * 0.1
         encoder?.let {
             if (!draw(it, surfaceTexture.timestamp + timestampOffsetNs)) encoder = null
         }
