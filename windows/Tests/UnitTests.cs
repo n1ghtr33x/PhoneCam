@@ -98,6 +98,22 @@ public class DiscoveryTests
         Assert.Equal("pixel", Assert.Single(await query).Id);
     }
 
+    /// <summary>До телефона не доходят общие запросы: остаётся прямой на известный адрес.</summary>
+    [Fact]
+    public async Task FindsServiceAtKnownAddress()
+    {
+        const string service = "_phonecamknown._tcp.local";
+        using var phone = new UdpClient(new IPEndPoint(IPAddress.Parse("127.0.0.5"), 0));
+        int port = ((IPEndPoint)phone.Client.LocalEndPoint!).Port;
+        var answer = MdnsResponder.BuildAnswer(service, "Pixel", 47800, new Dictionary<string, string> { ["id"] = "pixel" });
+        var query = MdnsBrowser.QueryAsync(service, TimeSpan.FromSeconds(2), default, port,
+            [IPAddress.Parse("127.0.0.5")]);
+        await phone.ReceiveAsync().WaitAsync(TimeSpan.FromSeconds(2)); // широковещательный Windows доставляет и сюда
+        var request = await phone.ReceiveAsync().WaitAsync(TimeSpan.FromSeconds(2));
+        await phone.SendAsync(answer, request.RemoteEndPoint);
+        Assert.Equal(IPAddress.Parse("127.0.0.5"), Assert.Single(await query).Address);
+    }
+
     [Theory]
     [InlineData("192.168.1.218", 24, "192.168.1.255")]
     [InlineData("172.22.64.1", 20, "172.22.79.255")]
