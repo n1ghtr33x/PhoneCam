@@ -49,7 +49,7 @@ public sealed record VanishOptions
 
     private static readonly Dictionary<string, string> OldSounds = new()
     {
-        ["whoosh"] = "dust", ["pop"] = "flash", ["poof"] = "smoke", ["sparkle"] = "teleport", ["zap"] = "glitch", ["boom"] = "zoom",
+        ["whoosh"] = "dust", ["pop"] = "flash", ["poof"] = "smoke", ["sparkle"] = "dissolve", ["zap"] = "glitch", ["boom"] = "zoom",
         ["glass"] = "shatter", ["bubble"] = "smoke",
     };
 

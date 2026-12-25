@@ -18,7 +18,7 @@ public sealed class SoundBoard
     public static IReadOnlyList<(string Id, string Title)> BuiltIn { get; } =
     [
         ("dust", "Пыль"), ("teleport", "Телепорт"), ("glitch", "Глитч"), ("smoke", "Дым"),
-        ("shatter", "Осколки"), ("flash", "Вспышка"), ("zoom", "Наезд камеры"),
+        ("shatter", "Осколки"), ("dissolve", "Растворение"), ("flash", "Вспышка"), ("zoom", "Наезд камеры"),
     ];
 
     private const int PeakCount = 200;

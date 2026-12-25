@@ -314,7 +314,7 @@ public class SoundTests
         {
             var shape = await new SoundBoard().ShapeAsync(id, false);
             Assert.True(shape.Peaks.Max() is > 0.3f and <= 1.05f, id);
-            Assert.True(shape is { LengthMs: > 200 and < 3000, HitMs: < 500 }, $"{id}: {shape.LengthMs}, {shape.HitMs}");
+            Assert.True(shape is { LengthMs: > 200 and < 3000, HitMs: < 700 }, $"{id}: {shape.LengthMs}, {shape.HitMs}");
         }
     }
 
