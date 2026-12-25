@@ -14,26 +14,27 @@ public sealed record WifiDevice(string Id, string Name, string Model, IPAddress 
 /// напрямую на него (RFC 6762, 6.7): порт 5353 занимать не нужно, а брандмауэр Windows
 /// пропускает одноадресный ответ на исходящий multicast.
 /// Многие роутеры не передают multicast из кабеля в Wi-Fi, поэтому тот же запрос уходит и широковещательно на порт PhoneCam.
+/// Иногда до телефона не доходит и он (например, Wi-Fi телефона экономит заряд): тогда помогает прямой запрос на известный адрес.
 /// </summary>
 public static class MdnsBrowser
 {
     private static readonly IPEndPoint Multicast = new(IPAddress.Parse("224.0.0.251"), 5353);
 
     public static async Task<IReadOnlyList<WifiDevice>> QueryAsync(string service, TimeSpan timeout, CancellationToken ct,
-        int broadcastPort = ProtocolInfo.Port)
+        int broadcastPort = ProtocolInfo.Port, IReadOnlyList<IPAddress>? known = null)
     {
         var found = new Dictionary<string, WifiDevice>();
         var query = DnsMessage.EncodeQuery(service);
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(timeout);
-        await Task.WhenAll(LocalAddresses().Select(a => QueryInterfaceAsync(a, query, service, broadcastPort, found, deadline.Token)))
+        await Task.WhenAll(LocalAddresses().Select(a => QueryInterfaceAsync(a, query, service, broadcastPort, known ?? [], found, deadline.Token)))
             .ConfigureAwait(false);
         ct.ThrowIfCancellationRequested();
         lock (found) return found.Values.ToList();
     }
 
     private static async Task QueryInterfaceAsync(UnicastIPAddressInformation address, byte[] query, string service, int broadcastPort,
-        Dictionary<string, WifiDevice> found, CancellationToken ct)
+        IReadOnlyList<IPAddress> known, Dictionary<string, WifiDevice> found, CancellationToken ct)
     {
         var local = address.Address;
         try
@@ -44,6 +45,8 @@ public static class MdnsBrowser
             await TrySendAsync(socket, query, Multicast, ct).ConfigureAwait(false);
             if (address.PrefixLength < 31)
                 await TrySendAsync(socket, query, new IPEndPoint(Broadcast(local, address.PrefixLength), broadcastPort), ct).ConfigureAwait(false);
+            foreach (var phone in known.Where(k => Broadcast(k, address.PrefixLength).Equals(Broadcast(local, address.PrefixLength))))
+                await TrySendAsync(socket, query, new IPEndPoint(phone, broadcastPort), ct).ConfigureAwait(false);
             var buffer = new byte[9000];
             while (true)
             {

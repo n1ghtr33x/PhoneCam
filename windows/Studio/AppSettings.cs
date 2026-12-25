@@ -14,6 +14,8 @@ public sealed record AppSettings
     public string ClientId { get; init; } = Guid.NewGuid().ToString();
     public ConnectionTarget Target { get; init; } = ConnectionTarget.Auto;
     public string ManualAddress { get; init; } = "";
+    /// <summary>Где телефон нашёлся в прошлый раз.</summary>
+    public string LastAddress { get; init; } = "";
     public PictureOptions Picture { get; init; } = new();
     public VanishOptions Vanish { get; init; } = new();
     public DecoderKind Decoder { get; init; }

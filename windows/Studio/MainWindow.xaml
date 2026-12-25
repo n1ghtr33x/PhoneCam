@@ -93,6 +93,8 @@
                             <TextBlock TextWrapping="Wrap" TextAlignment="Center" Foreground="#AAAAAA" Margin="0,8,0,0"
                                        Visibility="{Binding UsbServiceMissing, Converter={StaticResource BoolToVisibility}}"
                                        Text="Чтобы подключить iPhone по USB, установите «Устройства Apple» из Microsoft Store или iTunes." />
+                            <TextBlock TextWrapping="Wrap" TextAlignment="Center" Foreground="#AAAAAA" Margin="0,8,0,0"
+                                       Text="Чтобы подключить Android по кабелю, включите на телефоне «USB-модем» или «Отладку по USB»." />
                         </StackPanel>
                     </Grid>
                 </Border>
