@@ -263,7 +263,7 @@ public class GestureTests
     private static bool RunSnap(GestureMode mode, Func<int, Hand[]> handsAt, float[] audio)
     {
         var controller = new GestureController();
-        controller.Configure(mode, true, Tuning, []);
+        controller.Configure(mode, Tuning, []);
         bool fired = false;
         for (int ms = 0; ms < 1000; ms += 10)
         {
@@ -304,42 +304,31 @@ public class GestureTests
         bool Fires(bool hidden)
         {
             var controller = new GestureController();
-            controller.Configure(GestureMode.Snap, false, Tuning, [fist]);
+            controller.Configure(GestureMode.Custom, Tuning, [fist]);
             return Enumerable.Range(0, 20).Any(i => controller.Update([MakeHand(0.5f, Fist)], null, i * 33, hidden));
         }
         Assert.True(Fires(hidden: false));
         Assert.False(Fires(hidden: true));
     }
 
-    private static List<int> Fires(GestureMode mode, bool meme, IReadOnlyList<RecordedGesture> gestures, Func<int, Hand[]> handsAt)
-    {
-        var controller = new GestureController();
-        controller.Configure(mode, meme, Tuning, gestures);
-        return Enumerable.Range(0, 120).Select(i => i * 33).Where(ms => controller.Update(handsAt(ms), null, ms, false)).ToList();
-    }
-
+    /// <summary>Работает только выбранный жест.</summary>
     [Fact]
-    public void ExtraGesturesWorkNextToSnap()
+    public void OnlyChosenGestureFires()
     {
         var fist = GestureRecorder.Build([new([MakeHand(0.5f, Fist)], 0)])!;
+        bool Fires(GestureMode mode, Func<int, Hand[]> handsAt)
+        {
+            var controller = new GestureController();
+            controller.Configure(mode, Tuning, [fist]);
+            return Enumerable.Range(0, 60).Count(i => controller.Update(handsAt(i * 33), null, i * 33, false)) == 1;
+        }
         Func<int, Hand[]> chest = ms => ms < 600 ? Raised : Meme, fists = _ => [MakeHand(0.5f, Fist)];
-        Assert.Single(Fires(GestureMode.Snap, true, [fist], chest));
-        Assert.Single(Fires(GestureMode.Snap, true, [fist], fists));
-        Assert.Empty(Fires(GestureMode.Snap, false, [fist], chest));
-        Assert.Empty(Fires(GestureMode.Off, true, [fist], chest));
-        Assert.Empty(Fires(GestureMode.Off, true, [fist], fists));
+        foreach (var mode in Enum.GetValues<GestureMode>())
+            Assert.Equal((mode, mode == GestureMode.Meme, mode == GestureMode.Custom), (mode, Fires(mode, chest), Fires(mode, fists)));
     }
 
-    /// <summary>Записана та же ✌, но держать её дольше: без паузы человек исчез бы и сразу вернулся.</summary>
-    [Fact]
-    public void OneMovementFiresOnlyOneGesture()
-    {
-        var same = GestureRecorder.Build([new(Meme, 0)])! with { HoldMs = 600 };
-        Assert.Single(Fires(GestureMode.Snap, true, [same], ms => ms < 600 ? Raised : Meme));
-    }
-
-    [Theory, InlineData("Meme"), InlineData("Seals"), InlineData("SealsOneHand"), InlineData("Custom")]
-    public void OldSettingsSwitchToSnap(string mode)
+    [Theory, InlineData("Seals", GestureMode.Snap), InlineData("SealsOneHand", GestureMode.Snap), InlineData("Meme", GestureMode.Meme), InlineData("Custom", GestureMode.Custom)]
+    public void OldSettingsLoad(string mode, GestureMode expected)
     {
         static VanishOptions Load(string text)
         {
@@ -348,11 +337,15 @@ public class GestureTests
             return node.Deserialize<VanishOptions>(new JsonSerializerOptions { Converters = { new JsonStringEnumConverter() } })!;
         }
         var old = Load($$$"""{"Mode":"{{{mode}}}","Volume":0.3,"Tuning":{"SnapSensitivity":75,"SnapMove":0.5,"SealGapMs":3000}}""");
-        Assert.Equal((GestureMode.Snap, true, 0.3, 90.0, 0.5), (old.Mode, old.Meme, old.Volume, old.Tuning.SnapSensitivity, old.Tuning.SnapMove));
+        Assert.Equal((expected, 0.3, 90.0, 0.5), (old.Mode, old.Volume, old.Tuning.SnapSensitivity, old.Tuning.SnapMove));
         // Выбранное самим пользователем остаётся.
         Assert.Equal(60, Load("""{"Mode":"Snap","Tuning":{"SnapSensitivity":60,"SealGapMs":3000}}""").Tuning.SnapSensitivity);
         Assert.Equal(75, Load("""{"Tuning":{"SnapSensitivity":75}}""").Tuning.SnapSensitivity);
         Assert.Equal(GestureMode.SnapTwoHands, Load("""{"Mode":"SnapTwoHands"}""").Mode);
         Assert.Equal(GestureMode.Off, Load("""{"Mode":"Off"}""").Mode);
+        // Синтезированных звуков больше нет, свои файлы не трогаются, появление остаётся таким же, как исчезновение.
+        var sounds = Load("""{"Effect":"Smoke","DurationMs":900,"VanishSound":"glass","AppearSound":"C:\\my.mp3"}""");
+        Assert.Equal(("shatter", @"C:\my.mp3"), (sounds.VanishSound, sounds.AppearSound));
+        Assert.Equal((VanishEffect.Smoke, 900), (sounds.For(false).Effect, sounds.For(false).DurationMs));
     }
 }

@@ -32,11 +32,17 @@ public static class SoundTiming
         return ((peak + 0.5) * window * 1000 / rate, Math.Min(frames, cut < 0 ? frames : (cut + 1) * window) * 1000.0 / rate);
     }
 
-    /// <summary>При исчезновении удар звука приходится на начало эффекта, при появлении — на его конец; offset сдвигает эффект.</summary>
-    public static SoundPlan Plan(double hit, bool hiding, double offset, double duration)
+    /// <summary>
+    /// Начало эффекта относительно начала звука. При исчезновении удар звука приходится на начало эффекта, при появлении —
+    /// на его конец; offset сдвигает эффект.
+    /// </summary>
+    public static double Start(double hit, bool hiding, double offset, double duration) => hit + offset - (hiding ? 0 : duration);
+
+    /// <param name="full">Играть звук с начала, даже если эффекту придётся ждать.</param>
+    public static SoundPlan Plan(double hit, bool hiding, double offset, double duration, bool full = false)
     {
-        double at = hit + offset - (hiding ? 0 : duration); // начало эффекта относительно начала звука
-        double skip = Math.Clamp(at - LeadMs, 0, hit);
+        double at = Start(hit, hiding, offset, duration);
+        double skip = full ? 0 : Math.Clamp(at - LeadMs, 0, hit);
         return new SoundPlan(skip, Math.Max(0, -at), Math.Max(0, at - skip));
     }
 }

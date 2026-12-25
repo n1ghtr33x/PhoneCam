@@ -14,8 +14,6 @@ public sealed record VanishOptions
 
     public bool Enabled { get; init; }
     public GestureMode Mode { get; init; } = GestureMode.Snap;
-    /// <summary>✌ у груди: дополнительный жест.</summary>
-    public bool Meme { get; init; } = true;
     public GestureTuning Tuning { get; init; } = new();
     public IReadOnlyList<RecordedGesture> Gestures { get; init; } = [];
     /// <summary>Микрофон для щелчка: пустая строка — по умолчанию в Windows, PhoneMicrophone — телефон, иначе устройство.</summary>
@@ -27,8 +25,15 @@ public sealed record VanishOptions
     /// <summary>Сколько ждать после «Запомнить фон».</summary>
     public int RememberDelayMs { get; init; } = 5000;
     /// <summary>Имя встроенного звука, путь к файлу или пустая строка.</summary>
-    public string VanishSound { get; init; } = "whoosh";
-    public string AppearSound { get; init; } = "pop";
+    public string VanishSound { get; init; } = "dust";
+    public string AppearSound { get; init; } = "flash";
+    /// <summary>Анимация появления; null — такая же, как при исчезновении.</summary>
+    public VanishEffect? AppearEffect { get; init; }
+    public int? AppearDurationMs { get; init; }
+    public IReadOnlyDictionary<VanishEffect, double[]>? AppearEffectValues { get; init; }
+    /// <summary>Играть звук с самого начала, а анимация ждёт своего места в нём. Иначе начало звука пропускается, чтобы ответить на жест сразу.</summary>
+    public bool VanishFullSound { get; init; }
+    public bool AppearFullSound { get; init; }
     /// <summary>Проигрывать задом наперёд.</summary>
     public bool VanishReversed { get; init; }
     public bool AppearReversed { get; init; }
@@ -42,20 +47,39 @@ public sealed record VanishOptions
     /// <summary>Громкость для собеседников; null — как для вас.</summary>
     public double? CallVolume { get; init; }
 
-    /// <summary>Настройки версий, где жест был только один и были печати: вместо них теперь щелчок.</summary>
+    private static readonly Dictionary<string, string> OldSounds = new()
+    {
+        ["whoosh"] = "dust", ["pop"] = "flash", ["poof"] = "smoke", ["sparkle"] = "teleport", ["zap"] = "glitch", ["boom"] = "zoom",
+        ["glass"] = "shatter", ["bubble"] = "smoke",
+    };
+
+    public Transition For(bool hiding) => hiding
+        ? new(Effect, DurationMs, EffectValues, VanishSound, VanishReversed, VanishOffsetMs, VanishFullSound)
+        : new(AppearEffect ?? Effect, AppearDurationMs ?? DurationMs, AppearEffectValues ?? EffectValues, AppearSound, AppearReversed,
+            AppearOffsetMs, AppearFullSound);
+
+    /// <summary>Настройки прежних версий: печатей больше нет, вместо них щелчок.</summary>
     public static void Upgrade(JsonNode? saved)
     {
         if (saved is not JsonObject vanish) return;
-        if (vanish["Mode"]?.ToString() is "Meme" or "Seals" or "SealsOneHand" or "Custom") vanish["Mode"] = nameof(GestureMode.Snap);
+        if (vanish["Mode"]?.ToString() is "Seals" or "SealsOneHand") vanish["Mode"] = nameof(GestureMode.Snap);
         // SealGapMs есть только в старых файлах; 75 — прежнее значение по умолчанию.
         if (vanish["Tuning"] is JsonObject tuning && tuning.Remove("SealGapMs") && tuning["SnapSensitivity"]?.ToString() == "75")
             tuning["SnapSensitivity"] = new GestureTuning().SnapSensitivity;
+        // Синтезированные звуки заменены записанными.
+        foreach (var key in new[] { nameof(VanishSound), nameof(AppearSound) })
+            if (OldSounds.TryGetValue(vanish[key]?.ToString() ?? "", out var sound)) vanish[key] = sound;
     }
 }
 
+/// <summary>Анимация и звук в одну сторону.</summary>
+/// <param name="Offset">На сколько мс сдвинут от самого громкого места звука: при исчезновении — начало анимации, при появлении — её конец.</param>
+public sealed record Transition(VanishEffect Effect, int DurationMs, IReadOnlyDictionary<VanishEffect, double[]> Values, string Sound,
+    bool Reversed, int Offset, bool FullSound);
+
 /// <param name="Coverage">Какая доля фона известна, 0…1.</param>
 /// <param name="Pose">Что сейчас показывают руки.</param>
-/// <param name="Progress">Как продвигаются жесты: щелчок, удержание, совпадение.</param>
+/// <param name="Progress">Как продвигается жест: щелчок, удержание, совпадение.</param>
 /// <param name="Countdown">Секунды до запоминания фона или null.</param>
 /// <param name="RecordIn">Секунды до записи жеста или null; 0 — идёт запись.</param>
 public sealed record VanishStatus(bool Ready, bool Hidden, double Coverage, string Pose, string Progress, int? Countdown,
@@ -98,7 +122,9 @@ public sealed unsafe class VanishEngine : IDisposable
     private float _progress;
     private TimeSpan _last, _lastLearn, _lastStatus;
     private long _rememberAt;
-    private int _switching;
+    private int _switching, _jump;
+    /// <summary>Анимация какого перехода идёт. Меняется только в крайних положениях, чтобы картинка не прыгала на полпути.</summary>
+    private bool _hiding;
     private volatile float _coverage;
     private double _matteMs;
     private uint _seed = 1;
@@ -149,7 +175,7 @@ public sealed unsafe class VanishEngine : IDisposable
         {
             bool wasEnabled = _options.Enabled;
             _options = value;
-            _gestures.Configure(value.Mode, value.Meme, value.Tuning, value.Gestures);
+            _gestures.Configure(value.Mode, value.Tuning, value.Gestures);
             if (value.Enabled && !wasEnabled) _failed = false;
             if (!value.Enabled && _hidden) _hidden = false;
             _wake.Set();
@@ -162,11 +188,57 @@ public sealed unsafe class VanishEngine : IDisposable
         if (!_options.Enabled || !_ready) return;
         // Пока переход ждёт звука, повторные нажатия не считаются.
         if (Interlocked.Exchange(ref _switching, 1) != 0) return;
-        double delay = 0;
-        try { delay = Switching?.Invoke(!_hidden) ?? 0; }
-        catch (Exception e) { Error?.Invoke("Звук эффекта: " + e.Message); }
+        double delay = StartSound(!_hidden);
         if (delay < 1) Switch();
         else Task.Delay((int)delay).ContinueWith(_ => Switch(), TaskScheduler.Default);
+    }
+
+    private double StartSound(bool hiding)
+    {
+        try { return Switching?.Invoke(hiding) ?? 0; }
+        catch (Exception e)
+        {
+            Error?.Invoke("Звук эффекта: " + e.Message);
+            return 0;
+        }
+    }
+
+    /// <summary>Проигрывает один переход, чтобы его настроить, и оставляет человека видимым. Скрытого не показывает.</summary>
+    public Task DemoAsync(bool hiding)
+    {
+        if (!_options.Enabled || !_ready || _hidden || _progress > 0 || Interlocked.Exchange(ref _switching, 1) != 0) return Task.CompletedTask;
+        return Task.Run(() => Demo(hiding));
+    }
+
+    private void Demo(bool hiding)
+    {
+        try
+        {
+            if (!hiding)
+            {
+                Jump(hidden: true);
+                Thread.Sleep(400);
+            }
+            Thread.Sleep((int)StartSound(hiding));
+            if (!_options.Enabled) return;
+            _seed = (uint)Random.Shared.Next();
+            _hidden = hiding;
+            ReportStatus(force: true);
+            Thread.Sleep(_options.For(hiding).DurationMs + 500);
+        }
+        finally
+        {
+            if (_hidden) Jump(hidden: false);
+            Volatile.Write(ref _switching, 0);
+        }
+    }
+
+    /// <summary>Скрывает или показывает сразу, без анимации.</summary>
+    private void Jump(bool hidden)
+    {
+        _hidden = hidden && _options.Enabled;
+        Volatile.Write(ref _jump, 1);
+        ReportStatus(force: true);
     }
 
     private void Switch()
@@ -212,7 +284,10 @@ public sealed unsafe class VanishEngine : IDisposable
     {
         var options = _options;
         var now = _clock.Elapsed;
-        float step = (float)((now - _last).TotalMilliseconds / Math.Clamp(options.DurationMs, 100, 5000));
+        if (Interlocked.Exchange(ref _jump, 0) != 0) _progress = _hidden ? 1 : 0;
+        if (_progress is <= 0 or >= 1) _hiding = _hidden;
+        var transition = options.For(_hiding);
+        float step = (float)((now - _last).TotalMilliseconds / Math.Clamp(transition.DurationMs, 100, 5000));
         _last = now;
         if (!options.Enabled || !_ready)
         {
@@ -244,9 +319,9 @@ public sealed unsafe class VanishEngine : IDisposable
                     // Человек двигается и открывает новые части фона.
                     if (_frames++ % 3 == 0) Learn(source, matte);
                     var hands = _handPoints;
-                    fixed (float* points = hands, values = EffectOptions.ForNative(options))
+                    fixed (float* points = hands, values = EffectOptions.ForNative(transition))
                     Marshal.ThrowExceptionForHR(NativeMethods.PcVanishRender(_native, source, alpha, matte.Width, matte.Height,
-                        points, hands.Length / 42, (int)options.Effect, values, _progress, _seed, _output.Pointer));
+                        points, hands.Length / 42, (int)transition.Effect, values, _progress, _seed, _output.Pointer));
                 }
             }
             _hasOutput = true;

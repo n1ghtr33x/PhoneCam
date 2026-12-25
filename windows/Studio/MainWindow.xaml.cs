@@ -1,9 +1,11 @@
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Windows;
+using System.Windows.Controls;
 using System.Windows.Data;
 using System.Windows.Input;
 using System.Windows.Interop;
+using System.Windows.Media;
 using PhoneCam.Studio.ViewModels;
 
 namespace PhoneCam.Studio;
@@ -64,6 +66,18 @@ public partial class MainWindow
             HideToTray();
         }
         base.OnClosing(e);
+    }
+
+    /// <summary>Настройку анимации сразу видно: переход проигрывается, когда отпускают ползунок или метку.</summary>
+    private void ReplayAfterSlider(object sender, MouseButtonEventArgs e)
+    {
+        for (var source = e.OriginalSource as DependencyObject; source is Visual && source != sender; source = VisualTreeHelper.GetParent(source))
+            if (source is Slider or WaveView)
+            {
+                // Сначала ползунок запишет новое значение.
+                Dispatcher.BeginInvoke(() => ((TransitionViewModel)((FrameworkElement)sender).DataContext).Replay());
+                return;
+            }
     }
 
     /// <summary>Alt+Shift+H работает и тогда, когда открыто окно звонка.</summary>

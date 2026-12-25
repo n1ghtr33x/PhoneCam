@@ -30,10 +30,10 @@ public static class EffectOptions
         return For(effect).Select((p, i) => i < values.Length ? Math.Clamp(values[i], p.Minimum, p.Maximum) : p.Default).ToArray();
     }
 
-    internal static float[] ForNative(VanishOptions options)
+    internal static float[] ForNative(Transition transition)
     {
         var result = new float[NativeCount];
-        var values = Values(options.Effect, options.EffectValues);
+        var values = Values(transition.Effect, transition.Values);
         for (int i = 0; i < values.Length; i++) result[i] = (float)values[i];
         return result;
     }

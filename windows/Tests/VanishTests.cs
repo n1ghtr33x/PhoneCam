@@ -62,7 +62,7 @@ public sealed unsafe class VanishEngineTests : IDisposable
     [Fact]
     public void RemovesPersonAndBringsBack()
     {
-        _engine.Options = new VanishOptions { Enabled = true, DurationMs = 100, Effect = VanishEffect.Dissolve };
+        _engine.Options = new VanishOptions { Enabled = true, Mode = GestureMode.Meme, DurationMs = 100, Effect = VanishEffect.Dissolve };
         RunUntil(() => _status is { Ready: true, Coverage: > 0.7 }, 500, "первый фон");
         // Видимый человек: кадр проходит без копирования.
         Assert.True(_engine.Process(Draw(500)).Y == _pixels);
@@ -171,6 +171,45 @@ public sealed unsafe class VanishEngineTests : IDisposable
         Assert.All(result.Skip(Width * Height).Where((_, i) => i % 997 == 0), v => Assert.InRange(v, 86, 94));
     }
 
+    /// <summary>У появления своя длительность, а пробный показ всегда оставляет человека видимым и не выдаёт скрытого.</summary>
+    [Fact]
+    public void DemoPlaysOneTransitionAndRestores()
+    {
+        _engine.Options = new VanishOptions
+        {
+            Enabled = true, Mode = GestureMode.Off, Effect = VanishEffect.Cut, DurationMs = 100, AppearEffect = VanishEffect.Smoke, AppearDurationMs = 600,
+        };
+        RunUntil(() => _status is { Ready: true }, 500, "запуск");
+        var played = new List<bool>();
+        _engine.Switching = hiding =>
+        {
+            played.Add(hiding);
+            return 0;
+        };
+        foreach (bool hiding in new[] { true, false })
+        {
+            bool changed = false;
+            var demo = _engine.DemoAsync(hiding);
+            _engine.Toggle(); // во время показа не действует
+            RunUntil(() => (changed |= _engine.Process(Draw(500)).Y != _pixels) && demo.IsCompleted, 500, "показ");
+            Assert.False(_engine.Hidden);
+            Assert.True(_engine.Process(Draw(500)).Y == _pixels);
+        }
+        Assert.Equal([true, false], played);
+
+        _engine.Toggle();
+        RunUntil(() => _engine.Hidden, 500, "исчезновение");
+        Assert.True(_engine.DemoAsync(false).IsCompleted);
+        Assert.True(_engine.Hidden);
+        // Появление идёт со своей длительностью: через 300 мс оно ещё не закончено.
+        Thread.Sleep(150);
+        _engine.Process(Draw(500));
+        _engine.Toggle();
+        var start = DateTime.UtcNow;
+        RunUntil(() => _engine.Process(Draw(500)).Y == _pixels, 500, "появление");
+        Assert.True(DateTime.UtcNow - start > TimeSpan.FromMilliseconds(450));
+    }
+
     [Fact]
     public void WaitsForSoundBeforeSwitching()
     {
@@ -269,13 +308,13 @@ public unsafe class ModelTests
 public class SoundTests
 {
     [Fact]
-    public void BuiltInSoundsAreAudibleAndClean()
+    public async Task BuiltInSoundsAreAudibleAndShort()
     {
         foreach (var (id, _) in SoundBoard.BuiltIn)
         {
-            var samples = SoundBoard.Synthesize(id);
-            Assert.True(samples.Max(Math.Abs) is > 0.15f and <= 1, id);
-            Assert.True(Math.Abs(samples[0]) < 0.05 && Math.Abs(samples[^1]) < 0.05, $"{id}: щелчок на краю");
+            var shape = await new SoundBoard().ShapeAsync(id, false);
+            Assert.True(shape.Peaks.Max() is > 0.3f and <= 1.05f, id);
+            Assert.True(shape is { LengthMs: > 200 and < 3000, HitMs: < 500 }, $"{id}: {shape.LengthMs}, {shape.HitMs}");
         }
     }
 
@@ -299,14 +338,17 @@ public class SoundTests
                     Assert.Equal(offset, moment - hitAt, 6);
                 }
         Assert.Equal(new SoundPlan(450, 0, 60), SoundTiming.Plan(510, true, 0, 1400));
+        // Звук целиком: анимация ждёт своей метки.
+        Assert.Equal(new SoundPlan(0, 0, 510), SoundTiming.Plan(510, true, 0, 1400, full: true));
+        Assert.Equal(new SoundPlan(0, 890, 0), SoundTiming.Plan(510, false, 0, 1400, full: true));
     }
 
     [Fact]
     public void ReversedSoundHitsNearItsEnd()
     {
         var board = new SoundBoard();
-        Assert.True(board.Hit("boom", false) < 200);
-        Assert.True(board.Hit("boom", true) > 500);
+        Assert.True(board.Hit("shatter", false) < 200);
+        Assert.True(board.Hit("shatter", true) > 500);
         Assert.Null(board.Hit("", false));
         Assert.Null(board.Hit(@"C:\нет такого файла.mp3", false));
     }
