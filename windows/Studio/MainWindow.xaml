@@ -228,11 +228,11 @@
                             <CheckBox Content="Рисовать руки поверх видео" IsChecked="{Binding ShowHands}" Margin="0,8,0,0" ToolTip="Видно только в студии, в камеру не попадает" />
                             <TextBlock x:Name="HotkeyText" Style="{StaticResource Hint}" Text="Alt+Shift+H — то же самое из любой программы." />
 
-                            <TextBlock Style="{StaticResource FieldLabel}" Text="Жест" />
-                            <ComboBox ItemsSource="{x:Static vm:VanishViewModel.Modes}" DisplayMemberPath="Title" SelectedValuePath="Value" SelectedValue="{Binding Mode}" AutomationProperties.Name="Жест" />
+                            <TextBlock Style="{StaticResource FieldLabel}" Text="Основной жест" />
+                            <ComboBox ItemsSource="{x:Static vm:VanishViewModel.Modes}" DisplayMemberPath="Title" SelectedValuePath="Value" SelectedValue="{Binding Mode}" AutomationProperties.Name="Основной жест" />
                             <TextBlock Style="{StaticResource Hint}" Text="{Binding ModeHint}" />
 
-                            <StackPanel Visibility="{Binding IsSnap, Converter={StaticResource BoolToVisibility}}">
+                            <StackPanel Visibility="{Binding HasGestures, Converter={StaticResource BoolToVisibility}}">
                                 <TextBlock Style="{StaticResource FieldLabel}" Text="Микрофон для щелчка" />
                                 <DockPanel>
                                     <ui:Button DockPanel.Dock="Right" Icon="{ui:SymbolIcon ArrowClockwise24}" Command="{Binding RefreshMicrophonesCommand}" Margin="6,0,0,0" ToolTip="Обновить список" AutomationProperties.Name="Обновить список микрофонов" />
@@ -242,7 +242,11 @@
                                 <TextBlock Style="{StaticResource Hint}" Text="Звук анализируется на этом ПК и не сохраняется. Что услышал микрофон, видно в строке «В кадре»." />
                             </StackPanel>
 
-                            <StackPanel Visibility="{Binding IsCustom, Converter={StaticResource BoolToVisibility}}">
+                            <StackPanel Visibility="{Binding HasGestures, Converter={StaticResource BoolToVisibility}}">
+                                <TextBlock Style="{StaticResource FieldLabel}" Text="Дополнительные жесты" />
+                                <CheckBox Content="✌ у груди" IsChecked="{Binding Meme}" />
+                                <TextBlock Style="{StaticResource Hint}" Text="Поднимите руку и резко опустите ✌ к груди. Просто держать жест недостаточно." />
+                                <TextBlock Style="{StaticResource Hint}" Text="Можно записать и свои: позу или движение, например взмах, круг, «пока»." />
                                 <StackPanel Orientation="Horizontal" Margin="0,8,0,0" IsEnabled="{Binding IsReady}">
                                     <ui:Button Content="Записать жест" Command="{Binding RecordGestureCommand}" IsEnabled="{Binding IsRecording, Converter={x:Static local:InverseBoolConverter.Instance}}" />
                                 </StackPanel>
@@ -268,23 +272,20 @@
                                 </ItemsControl>
                             </StackPanel>
 
-                            <Expander Header="Точная настройка жеста" Margin="0,10,0,0" Visibility="{Binding HasTuning, Converter={StaticResource BoolToVisibility}}">
+                            <Expander Header="Точная настройка жестов" Margin="0,10,0,0" Visibility="{Binding HasGestures, Converter={StaticResource BoolToVisibility}}">
                                 <StackPanel>
-                                    <StackPanel Visibility="{Binding IsMeme, Converter={StaticResource BoolToVisibility}}">
-                                        <local:LabeledSlider Label="Держать жест" Format="{}{0:F0} мс" Minimum="0" Maximum="1500" Step="50" Value="{Binding Tuning.MemeHold}" />
-                                        <local:LabeledSlider Label="Насколько резко подносить" Format="{}{0:F2}" Minimum="0" Maximum="0.5" Step="0.01" Value="{Binding Tuning.MemeArrive}" />
-                                        <local:LabeledSlider Label="Пауза после срабатывания" Format="{}{0:F0} мс" Minimum="0" Maximum="5000" Step="100" Value="{Binding Tuning.MemeCooldown}" />
+                                    <StackPanel Visibility="{Binding Meme, Converter={StaticResource BoolToVisibility}}">
+                                        <local:LabeledSlider Label="Держать ✌" Format="{}{0:F0} мс" Minimum="0" Maximum="1500" Step="50" Value="{Binding Tuning.MemeHold}" />
+                                        <local:LabeledSlider Label="Насколько резко подносить ✌" Format="{}{0:F2}" Minimum="0" Maximum="0.5" Step="0.01" Value="{Binding Tuning.MemeArrive}" />
+                                        <local:LabeledSlider Label="Пауза после ✌" Format="{}{0:F0} мс" Minimum="0" Maximum="5000" Step="100" Value="{Binding Tuning.MemeCooldown}" />
                                         <local:LabeledSlider Label="Грудь ниже лица на" Format="{}{0:F2} лица" Minimum="0.8" Maximum="2.5" Step="0.05" Value="{Binding Tuning.ChestLine}" />
                                     </StackPanel>
-                                    <StackPanel Visibility="{Binding IsSnap, Converter={StaticResource BoolToVisibility}}">
+                                    <StackPanel>
                                         <local:LabeledSlider Label="Большой палец у среднего, не дальше" Format="{}{0:F2}" Minimum="0.1" Maximum="1" Step="0.01" Value="{Binding Tuning.SnapTouch}" />
                                         <local:LabeledSlider Label="Средний палец поднят, не меньше" Format="{}{0:F2}" Minimum="0" Maximum="1.5" Step="0.01" Value="{Binding Tuning.SnapLift}" />
                                         <local:LabeledSlider Label="Рывок пальца, не меньше" Format="{}{0:F2} ладони" Minimum="0.35" Maximum="1" Step="0.01" Value="{Binding Tuning.SnapMove}" />
                                         <local:LabeledSlider Label="Поза до звука, не раньше чем за" Format="{}{0:F0} мс" Minimum="200" Maximum="2000" Step="50" Value="{Binding Tuning.SnapWindow}" />
                                         <local:LabeledSlider Label="Пальцы сдвинутся после звука за" Format="{}{0:F0} мс" Minimum="100" Maximum="1000" Step="50" Value="{Binding Tuning.SnapRelease}" />
-                                    </StackPanel>
-                                    <StackPanel Visibility="{Binding IsSeals, Converter={StaticResource BoolToVisibility}}">
-                                        <local:LabeledSlider Label="Время между печатями" Format="{}{0:F0} мс" Minimum="500" Maximum="8000" Step="250" Value="{Binding Tuning.SealGap}" />
                                     </StackPanel>
                                     <ui:Button Content="Вернуть значения по умолчанию" Command="{Binding Tuning.ResetCommand}" Margin="0,8,0,0" />
                                 </StackPanel>

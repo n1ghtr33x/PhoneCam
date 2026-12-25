@@ -1,5 +1,6 @@
 using System.IO;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using PhoneCam.Core.Net;
 using PhoneCam.Core.Vanish;
@@ -41,8 +42,11 @@ public sealed record AppSettings
     {
         try
         {
-            if (File.Exists(FilePath) && JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(FilePath), Json) is { } saved)
-                return saved;
+            if (File.Exists(FilePath) && JsonNode.Parse(File.ReadAllText(FilePath)) is JsonObject json)
+            {
+                VanishOptions.Upgrade(json[nameof(Vanish)]);
+                if (json.Deserialize<AppSettings>(Json) is { } saved) return saved;
+            }
         }
         catch (Exception e) when (e is JsonException or IOException or UnauthorizedAccessException) { }
         var created = new AppSettings();

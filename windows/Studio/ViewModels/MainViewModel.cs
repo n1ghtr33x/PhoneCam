@@ -284,7 +284,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         {
             var (x, y) = FrameLayout.ToOutput(p.X, p.Y, _source.Width, _source.Height, options);
             return new Point(x, y);
-        }).ToArray(), Poses.Classify(h, tuning) != HandPose.None)).ToList());
+        }).ToArray(), Poses.IsSnap(h, tuning) || Poses.Classify(h, tuning) != HandPose.None)).ToList());
     }
 
     /// <summary>Фокус по клику в превью; координаты 0…1.</summary>

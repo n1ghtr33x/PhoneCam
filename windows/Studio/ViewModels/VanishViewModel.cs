@@ -25,8 +25,9 @@ public sealed partial class VanishViewModel : ObservableObject, IDisposable
     private AudioConfig? _phoneAudio;
 
     [ObservableProperty] private bool _enabled;
-    [ObservableProperty, NotifyPropertyChangedFor(nameof(ModeHint), nameof(IsMeme), nameof(IsSnap), nameof(IsSeals), nameof(IsCustom), nameof(HasTuning))]
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(ModeHint), nameof(HasGestures))]
     private GestureMode _mode;
+    [ObservableProperty] private bool _meme;
     [ObservableProperty] private string _microphone;
     [ObservableProperty] private VanishEffect _effect;
     [ObservableProperty] private double _seconds;
@@ -61,6 +62,7 @@ public sealed partial class VanishViewModel : ObservableObject, IDisposable
         _microphoneOutput = microphoneOutput;
         _enabled = options.Enabled;
         _mode = options.Mode;
+        _meme = options.Meme;
         _microphone = options.Microphone;
         _effect = options.Effect;
         _seconds = options.DurationMs / 1000.0;
@@ -103,26 +105,18 @@ public sealed partial class VanishViewModel : ObservableObject, IDisposable
     /// <summary>Щелчок слушает телефон: он должен передавать звук.</summary>
     public bool NeedsPhoneAudio => Enabled && GestureController.NeedsMicrophone(Mode) && Microphone == VanishOptions.PhoneMicrophone;
 
-    public bool IsMeme => Mode == GestureMode.Meme;
-    public bool IsSnap => GestureController.NeedsMicrophone(Mode);
-    public bool IsSeals => Mode is GestureMode.Seals or GestureMode.SealsOneHand;
-    public bool IsCustom => Mode == GestureMode.Custom;
-    public bool HasTuning => IsMeme || IsSnap || IsSeals;
+    public bool HasGestures => Mode != GestureMode.Off;
 
     public string ModeHint => Mode switch
     {
-        GestureMode.Meme => "Поднимите руку и резко опустите ✌ к груди. Просто держать жест недостаточно.",
-        GestureMode.Seals => "Обеими руками покажите по очереди ✌, ✊ и ✋.",
-        GestureMode.SealsOneHand => "Одной рукой покажите по очереди ✌, ✊ и ✋.",
         GestureMode.Snap => "Щёлкните пальцами, подняв руку над столом. Нужны и движение пальцев, и звук: держать руку в этой позе и говорить можно.",
         GestureMode.SnapTwoHands => "Щёлкните пальцами обеих рук одновременно, подняв их над столом. Без звука не засчитывается.",
-        GestureMode.Custom => "Запишите позу или движение: взмах, круг, «пока».",
         _ => "Работают только кнопка и Alt+Shift+H.",
     };
 
     public VanishOptions Options => new()
     {
-        Enabled = Enabled, Mode = Mode, Tuning = Tuning.Tuning, Gestures = Gestures.Select(g => g.Gesture).ToList(),
+        Enabled = Enabled, Mode = Mode, Meme = Meme, Tuning = Tuning.Tuning, Gestures = Gestures.Select(g => g.Gesture).ToList(),
         Microphone = Microphone ?? "", Effect = Effect, DurationMs = (int)Math.Round(Seconds * 1000),
         VanishSound = VanishSound ?? "", AppearSound = AppearSound ?? "",
         VanishReversed = VanishReversed, AppearReversed = AppearReversed,
@@ -134,9 +128,8 @@ public sealed partial class VanishViewModel : ObservableObject, IDisposable
 
     public static IReadOnlyList<Choice<GestureMode>> Modes { get; } =
     [
-        new(GestureMode.Meme, "✌ у груди"), new(GestureMode.Snap, "Щелчок одной рукой"), new(GestureMode.SnapTwoHands, "Щелчок двумя руками"),
-        new(GestureMode.SealsOneHand, "Печати одной рукой"), new(GestureMode.Seals, "Печати двумя руками"),
-        new(GestureMode.Custom, "Мои жесты"), new(GestureMode.Off, "Только кнопка и клавиши"),
+        new(GestureMode.Snap, "Щелчок одной рукой"), new(GestureMode.SnapTwoHands, "Щелчок двумя руками"),
+        new(GestureMode.Off, "Только кнопка и клавиши"),
     ];
 
     public static IReadOnlyList<Choice<VanishEffect>> Effects { get; } =
@@ -178,7 +171,7 @@ public sealed partial class VanishViewModel : ObservableObject, IDisposable
                 HandsTracked?.Invoke([]);
                 Apply();
                 break;
-            case nameof(Seconds) or nameof(Volume) or nameof(CallVolume) or nameof(VanishOffset) or nameof(AppearOffset) or nameof(RememberSeconds):
+            case nameof(Meme) or nameof(Seconds) or nameof(Volume) or nameof(CallVolume) or nameof(VanishOffset) or nameof(AppearOffset) or nameof(RememberSeconds):
                 Apply();
                 break;
         }
@@ -262,10 +255,10 @@ public sealed partial class VanishViewModel : ObservableObject, IDisposable
         Microphone = selected;
     }
 
-    /// <summary>Микрофон ПК открыт, только пока выбран щелчок и включено исчезновение.</summary>
+    /// <summary>Микрофон ПК открыт, только пока включено исчезновение и жесты.</summary>
     private void UpdateMicrophone()
     {
-        bool needed = Enabled && IsSnap;
+        bool needed = Enabled && HasGestures;
         _listenPhone = needed && Microphone == VanishOptions.PhoneMicrophone;
         string? wanted = needed && !_listenPhone ? Microphone ?? "" : null;
         if (wanted == _captureId) return;

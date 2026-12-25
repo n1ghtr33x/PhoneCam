@@ -62,7 +62,7 @@ public sealed unsafe class VanishEngineTests : IDisposable
     [Fact]
     public void RemovesPersonAndBringsBack()
     {
-        _engine.Options = new VanishOptions { Enabled = true, Mode = GestureMode.Meme, DurationMs = 100, Effect = VanishEffect.Dissolve };
+        _engine.Options = new VanishOptions { Enabled = true, DurationMs = 100, Effect = VanishEffect.Dissolve };
         RunUntil(() => _status is { Ready: true, Coverage: > 0.7 }, 500, "первый фон");
         // Видимый человек: кадр проходит без копирования.
         Assert.True(_engine.Process(Draw(500)).Y == _pixels);

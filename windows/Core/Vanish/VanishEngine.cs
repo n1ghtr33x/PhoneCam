@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Text.Json.Nodes;
 using PhoneCam.Core.Video;
 
 namespace PhoneCam.Core.Vanish;
@@ -12,7 +13,9 @@ public sealed record VanishOptions
     public const string PhoneMicrophone = "phone";
 
     public bool Enabled { get; init; }
-    public GestureMode Mode { get; init; } = GestureMode.Meme;
+    public GestureMode Mode { get; init; } = GestureMode.Snap;
+    /// <summary>✌ у груди: дополнительный жест.</summary>
+    public bool Meme { get; init; } = true;
     public GestureTuning Tuning { get; init; } = new();
     public IReadOnlyList<RecordedGesture> Gestures { get; init; } = [];
     /// <summary>Микрофон для щелчка: пустая строка — по умолчанию в Windows, PhoneMicrophone — телефон, иначе устройство.</summary>
@@ -38,11 +41,21 @@ public sealed record VanishOptions
     public double Volume { get; init; } = 0.7;
     /// <summary>Громкость для собеседников; null — как для вас.</summary>
     public double? CallVolume { get; init; }
+
+    /// <summary>Настройки версий, где жест был только один и были печати: вместо них теперь щелчок.</summary>
+    public static void Upgrade(JsonNode? saved)
+    {
+        if (saved is not JsonObject vanish) return;
+        if (vanish["Mode"]?.ToString() is "Meme" or "Seals" or "SealsOneHand" or "Custom") vanish["Mode"] = nameof(GestureMode.Snap);
+        // SealGapMs есть только в старых файлах; 75 — прежнее значение по умолчанию.
+        if (vanish["Tuning"] is JsonObject tuning && tuning.Remove("SealGapMs") && tuning["SnapSensitivity"]?.ToString() == "75")
+            tuning["SnapSensitivity"] = new GestureTuning().SnapSensitivity;
+    }
 }
 
 /// <param name="Coverage">Какая доля фона известна, 0…1.</param>
 /// <param name="Pose">Что сейчас показывают руки.</param>
-/// <param name="Progress">Как продвигается жест: печати, щелчок, совпадение.</param>
+/// <param name="Progress">Как продвигаются жесты: щелчок, удержание, совпадение.</param>
 /// <param name="Countdown">Секунды до запоминания фона или null.</param>
 /// <param name="RecordIn">Секунды до записи жеста или null; 0 — идёт запись.</param>
 public sealed record VanishStatus(bool Ready, bool Hidden, double Coverage, string Pose, string Progress, int? Countdown,
@@ -136,7 +149,7 @@ public sealed unsafe class VanishEngine : IDisposable
         {
             bool wasEnabled = _options.Enabled;
             _options = value;
-            _gestures.Configure(value.Mode, value.Tuning, value.Gestures);
+            _gestures.Configure(value.Mode, value.Meme, value.Tuning, value.Gestures);
             if (value.Enabled && !wasEnabled) _failed = false;
             if (!value.Enabled && _hidden) _hidden = false;
             _wake.Set();

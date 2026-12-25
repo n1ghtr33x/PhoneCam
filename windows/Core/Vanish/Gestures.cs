@@ -22,15 +22,14 @@ public sealed record GestureTuning
     public double MemeCooldownMs { get; init; } = 1500;
     /// <summary>Насколько ниже лица начинается грудь, в высотах лица.</summary>
     public double ChestLine { get; init; } = 1.25;
-    /// <summary>Чувствительность к звуку щелчка, 0…100.</summary>
-    public double SnapSensitivity { get; init; } = 75;
+    /// <summary>Чувствительность к звуку щелчка, 0…100. Тихий щелчок слышен с 90, а при 95 срабатывает и опущенная от лица рука.</summary>
+    public double SnapSensitivity { get; init; } = 90;
     public double SnapTouch { get; init; } = 0.45;
     public double SnapLift { get; init; } = 0.6;
     /// <summary>Рывок среднего пальца в длинах ладони: при удержании дрожание до 0,32, при щелчке — от 0,66.</summary>
     public double SnapMove { get; init; } = 0.45;
     public double SnapWindowMs { get; init; } = 800;
     public double SnapReleaseMs { get; init; } = 300;
-    public double SealGapMs { get; init; } = 3000;
 }
 
 public static class Poses
@@ -147,36 +146,6 @@ public sealed class HoldTracker(Func<Hand, IReadOnlyList<Hand>, FaceBox?, bool> 
         .DefaultIfEmpty(0).Max();
 
     private static Vector2 Palm(Hand h) => new(h.Points[9].X * h.Aspect, h.Points[9].Y);
-}
-
-/// <summary>«Печати»: ✌️, кулак, ладонь по очереди — обеими руками или одной.</summary>
-public sealed class SealTracker(int hands, Func<GestureTuning> tuning)
-{
-    private const int Hold = 2;
-    public static readonly HandPose[] Sequence = [HandPose.Victory, HandPose.Fist, HandPose.Open];
-    private int _hits;
-    private double _lastAt;
-
-    /// <summary>Сколько печатей уже показано.</summary>
-    public int Step { get; private set; }
-
-    public void Reset() => Step = _hits = 0;
-
-    public bool Update(IReadOnlyList<Hand> seen, double now)
-    {
-        var t = tuning();
-        if (Step > 0 && now - _lastAt > t.SealGapMs) Step = 0;
-        var pose = Sequence[Step];
-        bool ok = hands == 2
-            ? seen.Count == 2 && seen.All(h => Poses.Classify(h, t) == pose)
-            : seen.Any(h => Poses.Classify(h, t) == pose);
-        _hits = ok ? _hits + 1 : 0;
-        if (_hits < Hold) return false;
-        (_hits, _lastAt) = (0, now);
-        if (++Step < Sequence.Length) return false;
-        Step = 0;
-        return true;
-    }
 }
 
 public enum GestureAction { Both, Vanish, Appear }

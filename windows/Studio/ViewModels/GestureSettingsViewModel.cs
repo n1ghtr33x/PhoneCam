@@ -5,7 +5,7 @@ using PhoneCam.Core.Vanish;
 
 namespace PhoneCam.Studio.ViewModels;
 
-/// <summary>Пороги распознавания. Значения по умолчанию — из vanish-cam.</summary>
+/// <summary>Пороги распознавания. Значения по умолчанию — в GestureTuning.</summary>
 public sealed partial class TuningViewModel : ObservableObject
 {
     private bool _loading;
@@ -20,7 +20,6 @@ public sealed partial class TuningViewModel : ObservableObject
     [ObservableProperty] private double _snapMove;
     [ObservableProperty] private double _snapWindow;
     [ObservableProperty] private double _snapRelease;
-    [ObservableProperty] private double _sealGap;
 
     public TuningViewModel(GestureTuning tuning) => Load(tuning);
 
@@ -30,7 +29,7 @@ public sealed partial class TuningViewModel : ObservableObject
     {
         MemeHoldMs = MemeHold, MemeArrive = MemeArrive, MemeCooldownMs = MemeCooldown, ChestLine = ChestLine,
         SnapSensitivity = SnapSensitivity, SnapTouch = SnapTouch, SnapLift = SnapLift, SnapMove = SnapMove, SnapWindowMs = SnapWindow,
-        SnapReleaseMs = SnapRelease, SealGapMs = SealGap,
+        SnapReleaseMs = SnapRelease,
     };
 
     protected override void OnPropertyChanged(PropertyChangedEventArgs e)
@@ -51,7 +50,7 @@ public sealed partial class TuningViewModel : ObservableObject
         _loading = true;
         (MemeHold, MemeArrive, MemeCooldown, ChestLine) = (t.MemeHoldMs, t.MemeArrive, t.MemeCooldownMs, t.ChestLine);
         (SnapSensitivity, SnapTouch, SnapLift, SnapMove) = (t.SnapSensitivity, t.SnapTouch, t.SnapLift, t.SnapMove);
-        (SnapWindow, SnapRelease, SealGap) = (t.SnapWindowMs, t.SnapReleaseMs, t.SealGapMs);
+        (SnapWindow, SnapRelease) = (t.SnapWindowMs, t.SnapReleaseMs);
         _loading = false;
     }
 }
