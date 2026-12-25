@@ -47,6 +47,12 @@ class StreamingService : Service() {
         return START_NOT_STICKY
     }
 
+    /** Приложение смахнули из недавних: в отличие от сворачивания, это значит «закончить». */
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        Engine.get(this).stopStreaming()
+        stopSelf()
+    }
+
     override fun onDestroy() {
         wakeLock?.release()
         wifiLock?.release()

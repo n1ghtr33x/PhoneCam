@@ -93,9 +93,13 @@ public sealed class ConnectionManager(DeviceDiscovery discovery, string clientId
             catch (Exception e) when (e is IOException or SocketException or TimeoutException or RejectedException
                                           or InvalidDataException or OperationCanceledException)
             {
-                message = e is SocketException or IOException { InnerException: SocketException }
-                    ? "Телефон недоступен. Проверьте, что приложение открыто"
-                    : e.Message;
+                message = e switch
+                {
+                    // Отказ приходит от самого телефона: сеть в порядке, но порт никто не слушает.
+                    SocketException { SocketErrorCode: SocketError.ConnectionRefused } => "Телефон в сети, но PhoneCam на нём не открыт",
+                    SocketException or IOException { InnerException: SocketException } => "Телефон недоступен. Проверьте, что приложение открыто",
+                    _ => e.Message,
+                };
             }
             var delay = RetryDelays[Math.Min(failures++, RetryDelays.Count - 1)];
             Report(LinkState.Connecting, message);

@@ -2,14 +2,13 @@
 // Copyright Serhii Bilan, лицензия GPL-3.0, см. LICENSE-GPL3.txt рядом.
 namespace PhoneCam.Core.Vanish;
 
-public enum GestureMode { Meme, Seals, SealsOneHand, SnapTwoHands, Snap, Custom, Off }
+public enum GestureMode { Snap, SnapTwoHands, Meme, Custom, Off }
 
 /// <summary>Выбирает распознаватель по режиму. Вызывается из потока анализа кадров и потока звука.</summary>
 public sealed class GestureController
 {
     private readonly object _lock = new();
     private readonly HoldTracker _meme;
-    private readonly SealTracker _seals, _sealsOneHand;
     /// <summary>Насколько движение пальцев может опередить звук: часы микрофона и камеры сходятся не идеально.</summary>
     private const double MotionLeadMs = 150;
     private readonly SnapMotion _motion = new();
@@ -18,18 +17,31 @@ public sealed class GestureController
     private GestureMode _mode;
     private GestureTuning _tuning = new();
     private IReadOnlyList<RecordedGesture> _gestures = [];
-    private List<(RecordedGesture Gesture, Func<IReadOnlyList<Hand>, FaceBox?, double, bool> Update)> _custom = [];
+    private List<(RecordedGesture Gesture, MoveTracker? Move, Func<IReadOnlyList<Hand>, FaceBox?, double, bool> Update)> _custom = [];
     private int _oneHits, _twoHits;
     private double _oneAt = -1e9, _twoAt = -1e9, _movedAt = -1e9, _firedAt = -1e9, _noteUntil;
     private double? _soundAt;
     private string _note = "", _progress = "", _pose = "";
 
+    private IReadOnlyDictionary<string, double> _matches = new Dictionary<string, double>();
+    private IReadOnlyList<GesturePath> _paths = [];
+
+    /// <summary>Сходство каждого своего жеста по его Id: срабатывает от 0,5.</summary>
+    public IReadOnlyDictionary<string, double> Matches
+    {
+        get { lock (_lock) return _matches; }
+    }
+
+    /// <summary>Пути своих жестов с движением для превью.</summary>
+    public IReadOnlyList<GesturePath> Paths
+    {
+        get { lock (_lock) return _paths; }
+    }
+
     public GestureController()
     {
         _meme = new HoldTracker((h, _, face) => Poses.IsMeme(h, face, _tuning), () =>
             new HoldOptions(_tuning.MemeHoldMs, 250, new Arrival(500, _tuning.MemeArrive), _tuning.MemeCooldownMs));
-        _seals = new SealTracker(2, () => _tuning);
-        _sealsOneHand = new SealTracker(1, () => _tuning);
     }
 
     public static bool NeedsMicrophone(GestureMode mode) => mode is GestureMode.Snap or GestureMode.SnapTwoHands;
@@ -49,11 +61,10 @@ public sealed class GestureController
             {
                 _mode = mode;
                 _meme.Reset();
-                _seals.Reset();
-                _sealsOneHand.Reset();
                 _motion.Reset();
                 _soundAt = null;
                 (_note, _progress) = ("", "");
+                (_matches, _paths) = (new Dictionary<string, double>(), []);
             }
             if (gestures.SequenceEqual(_gestures)) return;
             _gestures = gestures.ToList();
@@ -62,10 +73,10 @@ public sealed class GestureController
                 if (g.Move is not null)
                 {
                     var move = new MoveTracker(g);
-                    return (g, (Func<IReadOnlyList<Hand>, FaceBox?, double, bool>)move.Update);
+                    return (g, (MoveTracker?)move, (Func<IReadOnlyList<Hand>, FaceBox?, double, bool>)move.Update);
                 }
                 var hold = new HoldTracker((h, all, _) => g.Score(g.Hands == 2 ? all : [h]) >= 0.5, () => new HoldOptions(g.HoldMs, CooldownMs: 1500));
-                return (g, hold.Update);
+                return (g, (MoveTracker?)null, hold.Update);
             }).ToList();
         }
     }
@@ -82,8 +93,6 @@ public sealed class GestureController
                     bool meme = _meme.Update(hands, face, now);
                     _progress = _meme.Holding ? "держите…" : "";
                     return meme;
-                case GestureMode.Seals: return UpdateSeals(_seals, hands, now);
-                case GestureMode.SealsOneHand: return UpdateSeals(_sealsOneHand, hands, now);
                 case GestureMode.Custom: return UpdateCustom(hands, face, now, hidden);
                 case GestureMode.Snap or GestureMode.SnapTwoHands: return UpdateSnap(hands, now);
                 default: return false;
@@ -91,27 +100,21 @@ public sealed class GestureController
         }
     }
 
-    private bool UpdateSeals(SealTracker seals, IReadOnlyList<Hand> hands, double now)
-    {
-        bool done = seals.Update(hands, now);
-        string[] names = ["✌", "✊", "✋"];
-        _progress = seals.Step == 0 ? "" : string.Join(" → ", names.Select((n, i) => i < seals.Step ? "✓" : n));
-        return done;
-    }
-
     private bool UpdateCustom(IReadOnlyList<Hand> hands, FaceBox? face, double now, bool hidden)
     {
         bool result = false;
-        double best = 0;
-        string name = "";
-        foreach (var (gesture, update) in _custom)
+        var matches = new Dictionary<string, double>();
+        var paths = new List<GesturePath>();
+        foreach (var (gesture, move, update) in _custom)
         {
             bool fired = update(hands, face, now);
-            double score = gesture.Score(hands);
-            if (score > best) (best, name) = (score, gesture.Name);
+            matches[gesture.Id] = move?.Match ?? gesture.Score(hands);
+            // Без руки в кадре путь только загораживал бы превью.
+            if (move is not null && hands.Count > 0) paths.AddRange(move.Paths(face, hands[0].Aspect));
             result |= fired && (gesture.Action == GestureAction.Both || gesture.Action == GestureAction.Vanish == !hidden);
         }
-        _progress = best >= 0.5 ? $"{name}: {best:P0}" : "";
+        _progress = "";
+        (_matches, _paths) = (matches, paths);
         return result;
     }
 

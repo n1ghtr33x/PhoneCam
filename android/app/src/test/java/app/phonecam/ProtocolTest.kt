@@ -1,6 +1,7 @@
 package app.phonecam
 
 import app.phonecam.camera.CameraController
+import app.phonecam.camera.GlRenderer
 import app.phonecam.net.MdnsResponder
 import app.phonecam.protocol.CameraSettings
 import app.phonecam.protocol.Lens
@@ -49,6 +50,14 @@ class ProtocolTest {
         assertEquals(1, answer[7].toInt())
         assertEquals(2, answer[11].toInt())
         assertTrue(text.contains("Pixel") && text.contains("id=abc") && text.contains("\u00ba\u00b8")) // порт 47800
+    }
+
+    @Test fun highSpeedFramesAreThinned() {
+        // 120 к/с с дрожанием меток ±1 мс → ровно 30.
+        val times = (1L..120).map { it * 8_333_333 + if (it % 2 == 0L) 1_000_000 else -1_000_000 }
+        var drawn = 0L
+        assertEquals(30, times.count { t -> GlRenderer.isDue(t, drawn, 1_000_000_000L / 30).also { if (it) drawn = t } })
+        assertTrue(GlRenderer.isDue(5, 5, 0) && GlRenderer.isDue(1, 100, 33)) // без прореживания и после смены камеры
     }
 
     @Test fun focusPointFollowsSensor() {

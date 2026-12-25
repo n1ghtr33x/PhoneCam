@@ -1,3 +1,4 @@
+using System.Net;
 using System.Net.Sockets;
 using PhoneCam.Core.Discovery;
 using PhoneCam.Core.Protocol;
@@ -23,6 +24,9 @@ public sealed class DeviceDiscovery(UsbmuxClient usbmux, AdbClient adb) : IDispo
 
     /// <summary>Список изменился. Вызывается на фоновом потоке.</summary>
     public event Action? Changed;
+
+    /// <summary>Адреса, на которых телефон уже видели: их студия спрашивает и напрямую.</summary>
+    public IReadOnlyList<IPAddress> KnownAddresses { get; set; } = [];
 
     public UsbmuxClient Usbmux => usbmux;
     public AdbClient Adb => adb;
@@ -83,7 +87,7 @@ public sealed class DeviceDiscovery(UsbmuxClient usbmux, AdbClient adb) : IDispo
 
     private async Task<bool> UpdateWifiAsync(CancellationToken ct)
     {
-        var devices = await MdnsBrowser.QueryAsync(ProtocolInfo.ServiceType, TimeSpan.FromSeconds(1.5), ct).ConfigureAwait(false);
+        var devices = await MdnsBrowser.QueryAsync(ProtocolInfo.ServiceType, TimeSpan.FromSeconds(1.5), ct, known: KnownAddresses).ConfigureAwait(false);
         lock (_lock)
         {
             bool changed = false;

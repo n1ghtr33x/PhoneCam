@@ -1,3 +1,5 @@
+using System.Net;
+using System.Net.Sockets;
 using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -83,10 +85,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     [ObservableProperty] private bool _hasVideo;
     [ObservableProperty] private string _statusText = "Отключено";
     [ObservableProperty] private string _statsText = "";
+    [ObservableProperty] private string _statsDetails = "";
     [ObservableProperty] private string _latencyText = "";
     [ObservableProperty] private Brush _latencyColor = Brushes.Gray;
     [ObservableProperty] private string _phoneText = "";
-    [ObservableProperty] private string _problem = "";
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(HasProblem))] private string _problem = "";
     [ObservableProperty] private string _cameraText = "Проверка…";
     [ObservableProperty] private bool _cameraReady;
     [ObservableProperty] private bool _usbServiceMissing;
@@ -96,6 +99,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     [ObservableProperty] private bool _minimizeToTray;
     [ObservableProperty] private bool _closeToTray;
 
+    /// <summary>Сообщение можно закрыть крестиком.</summary>
+    public bool HasProblem { get => Problem.Length > 0; set { if (!value) Problem = ""; } }
+
     public Brush StatusColor => IsConnected ? Brushes.LimeGreen : Brushes.Orange;
     public bool IsManual => SelectedTarget?.Kind == TargetKind.Manual;
 
@@ -104,6 +110,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     public void Start()
     {
+        RememberAddresses();
         _discovery.Start();
         _ = InstallCameraAsync();
         ConnectSelected();
@@ -124,6 +131,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             RequestPhoneAudio();
         };
         Vanish.Error += message => OnUi(() => Problem = message);
+        Vanish.HandsTracked += (hands, paths) => OnUi(() => ShowHands(hands, paths));
         _discovery.Changed += () => OnUi(RefreshTargets);
         _connection.StatusChanged += status =>
         {
@@ -196,7 +204,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     {
         if (!IsConnected) return;
         _source = (stats.SourceWidth, stats.SourceHeight);
-        StatsText = $"{stats.SourceWidth}×{stats.SourceHeight} · {stats.Fps:F0} fps · {stats.Mbps:F1} Мбит/с · {stats.Decoder}";
+        StatsText = $"{stats.SourceWidth}×{stats.SourceHeight} · {stats.Fps:F0} к/с";
+        StatsDetails = $"{stats.Mbps:F1} Мбит/с · {stats.Decoder}";
         LatencyText = stats.LatencyMs is { } ms ? $"Задержка {ms:F0} мс" : "";
         LatencyColor = stats.LatencyMs switch { < 100 => Brushes.LimeGreen, < 200 => Brushes.Gold, _ => Brushes.OrangeRed };
     }
@@ -213,9 +222,17 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     // ------------------------------------------------------------- подключение
 
+    private void RememberAddresses() => _discovery.KnownAddresses = new[] { _settings.LastAddress, _settings.ManualAddress.Split(':')[0] }
+        .Select(a => IPAddress.TryParse(a, out var ip) && ip.AddressFamily == AddressFamily.InterNetwork ? ip : null).OfType<IPAddress>().Distinct().ToList();
+
     private void RefreshTargets()
     {
         var known = _discovery.Snapshot;
+        if (known.Wifi is [var phone] && phone.Address.ToString() != _settings.LastAddress)
+        {
+            Save(_settings with { LastAddress = phone.Address.ToString() });
+            RememberAddresses();
+        }
         UsbServiceMissing = !known.UsbServiceAvailable;
         var list = new List<Choice<ConnectionTarget>> { new(ConnectionTarget.Auto, "Автоматически: USB, затем Wi-Fi") };
         list.AddRange(known.Usb.Select(d => new Choice<ConnectionTarget>(new(TargetKind.Usb, d.Udid), $"USB · iPhone …{d.Udid[^Math.Min(6, d.Udid.Length)..]}")));
@@ -265,10 +282,28 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 return;
             }
             Save(_settings with { ManualAddress = ManualAddress.Trim() });
+            RememberAddresses();
             target = new(TargetKind.Manual, parts[0], port);
         }
         IsActive = true;
         _connection.Connect(target);
+    }
+
+    /// <summary>В долях превью: кисти (узнана ли поза) и пути своих жестов (записанный или след руки).</summary>
+    public event Action<IReadOnlyList<(Point[] Points, bool Known)>, IReadOnlyList<(Point[] Points, bool Recorded)>>? HandsMoved;
+
+    private void ShowHands(IReadOnlyList<Hand> hands, IReadOnlyList<GesturePath> paths)
+    {
+        if (_source.Width == 0) (hands, paths) = ([], []);
+        var options = Picture.Options;
+        var tuning = Vanish.Tuning.Tuning;
+        Point[] Map(IEnumerable<System.Numerics.Vector2> points) => points.Select(p =>
+        {
+            var (x, y) = FrameLayout.ToOutput(p.X, p.Y, _source.Width, _source.Height, options);
+            return new Point(x, y);
+        }).ToArray();
+        HandsMoved?.Invoke(hands.Select(h => (Map(h.Points), Poses.IsSnap(h, tuning) || Poses.Classify(h, tuning) != HandPose.None)).ToList(),
+            paths.Select(p => (Map(p.Points), p.Recorded)).ToList());
     }
 
     /// <summary>Фокус по клику в превью; координаты 0…1.</summary>
