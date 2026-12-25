@@ -19,6 +19,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import android.view.OrientationEventListener
@@ -28,7 +29,6 @@ import app.phonecam.camera.AudioCapture
 import app.phonecam.camera.CameraController
 import app.phonecam.camera.CameraLens
 import app.phonecam.camera.GlRenderer
-import app.phonecam.camera.Tuning
 import app.phonecam.camera.VideoEncoder
 import app.phonecam.net.ClientSummary
 import app.phonecam.net.MdnsResponder
@@ -62,8 +62,13 @@ data class UiState(
     val cameraGranted: Boolean = false,
     /** Нужно спросить разрешение на микрофон. */
     val askMicrophone: Boolean = false,
-    val tuning: Tuning = Tuning(),
+    /** Снимать 720p скоростным режимом ради меньшей задержки. */
+    val highSpeed: Boolean = false,
     val highSpeedFailed: Boolean = false,
+    /** Чем закончилась проверка 1080p 60 к/с. */
+    val probe: String? = null,
+    /** Скоростной режим снимает не в том разрешении, что выбрано. */
+    val capture: Resolution = Resolution.HD1080,
 ) {
     val lens: LensCapability? get() = lenses.firstOrNull { it.lens == settings.lens }
 }
@@ -82,7 +87,6 @@ class Engine private constructor(private val context: Context) : StreamServer.Li
     private var renderer: GlRenderer? = null
     private var camera: CameraController? = null
     private var openLens: CameraLens? = null
-    private var openResolution = Resolution.HD1080
     private var encoder: VideoEncoder? = null
     private var encoderView: Pair<Int, Boolean>? = null
     private var audio: AudioCapture? = null
@@ -106,9 +110,7 @@ class Engine private constructor(private val context: Context) : StreamServer.Li
                 null
             }
         } ?: CameraSettings()
-        // Скоростной режим не сохраняется: если с ним что-то не так, поможет перезапуск приложения.
-        val tuning = Tuning(preferences.getBoolean("lowLatency", false), preferences.getBoolean("noProcessing", false))
-        mutableState.update { it.copy(settings = saved.copy(dimScreen = false, torch = 0.0), tuning = tuning) }
+        mutableState.update { it.copy(settings = saved.copy(dimScreen = false, torch = 0.0), highSpeed = preferences.getBoolean("highSpeed", false)) }
         observeBattery()
         observeNetwork()
         if (Build.VERSION.SDK_INT >= 29) {
@@ -216,14 +218,45 @@ class Engine private constructor(private val context: Context) : StreamServer.Li
         refresh()
     }
 
-    /** Хранится только на телефоне: студия об этих настройках не знает. */
-    fun setTuning(value: Tuning) {
-        mutableState.update { it.copy(tuning = value, highSpeedFailed = false) }
-        preferences.edit().putBoolean("lowLatency", value.lowLatency).putBoolean("noProcessing", value.noProcessing).apply()
+    /** Хранится только на телефоне: студия об этой настройке не знает. */
+    fun setHighSpeed(value: Boolean) {
+        mutableState.update { it.copy(highSpeed = value, highSpeedFailed = false) }
+        preferences.edit().putBoolean("highSpeed", value).apply()
         refresh()
     }
 
-    fun canSkipProcessing(lens: Lens) = camera?.lenses?.firstOrNull { it.lens == lens }?.canSkipProcessing == true
+    private var probing = false
+
+    /** Включает 1080p 60 к/с, даже если телефон их не обещает, и считает кадры. Удачный результат запоминается для объектива. */
+    fun probeFullHd60() {
+        val lens = openLens?.lens
+        if (probing || openedFormat == null || lens == null) return
+        probing = true
+        mutableState.update { it.copy(probe = "Проверяю, около 6 секунд…") }
+        refresh()
+        main.postDelayed({
+            val from = renderer?.received ?: 0
+            val start = SystemClock.elapsedRealtime()
+            main.postDelayed({
+                val fps = ((renderer?.received ?: 0) - from).coerceAtLeast(0) * 1000.0 / (SystemClock.elapsedRealtime() - start)
+                probing = false
+                val works = fps >= 50 && openLens?.lens == lens
+                if (works) {
+                    preferences.edit().putStringSet("fullHd60", preferences.getStringSet("fullHd60", null).orEmpty() + lens.id).apply()
+                    mutableState.update { it.copy(lenses = camera?.lenses.orEmpty().map(::capability)) }
+                }
+                val result = "1080p: просили 60 к/с, камера дала %.0f. ".format(fps) + if (works) "Работает, выберите 60 в разделе «Видео»." else "Не работает."
+                mutableState.update { it.copy(probe = result) }
+                refresh()
+            }, 3000)
+        }, 3000)
+    }
+
+    /** Возможности объектива вместе с удачно проверенными 1080p 60 к/с. */
+    private fun capability(lens: CameraLens): LensCapability {
+        if (lens.lens.id !in preferences.getStringSet("fullHd60", null).orEmpty()) return lens.capability
+        return lens.capability.copy(formats = lens.capability.formats.map { if (it.resolution == Resolution.HD1080) it.copy(maxFps = 60) else it })
+    }
 
     fun canHighSpeed(lens: Lens) = camera?.lenses?.firstOrNull { it.lens == lens }?.highSpeedRange != null
 
@@ -332,26 +365,26 @@ class Engine private constructor(private val context: Context) : StreamServer.Li
     private fun startCamera() {
         val controller = camera ?: CameraController(context, this).also { created ->
             camera = created
-            mutableState.update { it.copy(lenses = created.lenses.map(CameraLens::capability)) }
+            mutableState.update { it.copy(lenses = created.lenses.map(::capability)) }
             mutableState.update { it.copy(settings = supported(it.settings)) }
         }
-        val s = current.settings
-        val lens = controller.lenses.firstOrNull { it.lens == s.lens } ?: return
+        val lens = controller.lenses.firstOrNull { it.lens == current.settings.lens } ?: return
         val gl = renderer ?: GlRenderer().also { renderer = it }
-        val fast = current.tuning.highSpeed && lens.highSpeedRange != null
+        val s = if (probing) current.settings.copy(resolution = Resolution.HD1080, fps = 60) else current.settings
+        val fast = !probing && lens.highSpeedRange != null &&
+            (current.highSpeed || s.resolution == Resolution.HD720 && lens.needsHighSpeed(s.fps))
         val resolution = if (fast) Resolution.HD720 else s.resolution
-        val tuning = current.tuning.copy(highSpeed = fast)
-        val format = listOf(lens, resolution, s.fps, tuning)
+        val format = listOf(lens, resolution, s.fps, fast)
         if (format == openedFormat) {
             controller.update(s)
             return
         }
         openedFormat = format
         openLens = lens
-        openResolution = resolution
+        mutableState.update { it.copy(capture = resolution) }
         gl.timestampOffsetNs = CameraController.clockOffsetNs(lens.characteristics)
-        gl.configureInput(resolution.width, resolution.height, lens.isFront, if (fast) s.fps else 0)
-        controller.open(lens, gl.input, s, tuning)
+        gl.configureInput(resolution.width, resolution.height, lens.isFront, if (fast || probing) current.settings.fps else 0)
+        controller.open(lens, gl.input, s, fast)
         updatePreview()
         if (orientation.canDetectOrientation()) orientation.enable()
         server?.update(snapshot())
@@ -380,13 +413,12 @@ class Engine private constructor(private val context: Context) : StreamServer.Li
         val rotation = s.orientation.degrees ?: deviceRotation
         val (w, h) = outputSize(lens, rotation)
         var active = encoder
-        if (active == null || active.width != w || active.height != h || active.fps != s.fps || active.keyframeInterval != s.keyframeInterval ||
-            active.lowLatency != current.tuning.lowLatency) {
+        if (active == null || active.width != w || active.height != h || active.fps != s.fps || active.keyframeInterval != s.keyframeInterval) {
             gl.setEncoder(null, 0, 0, 0, false)
             active?.release()
             encoderView = null
             active = try {
-                VideoEncoder(w, h, s.fps, s.keyframeInterval, current.tuning.lowLatency, if (bitrate > 0) bitrate else s.bitrateKbps * 1000, this)
+                VideoEncoder(w, h, s.fps, s.keyframeInterval, if (bitrate > 0) bitrate else s.bitrateKbps * 1000, this)
             } catch (e: IllegalStateException) {
                 encoderFailed(e.message ?: "Кодер не запустился")
                 return
@@ -415,7 +447,7 @@ class Engine private constructor(private val context: Context) : StreamServer.Li
 
     /** Размер кадра при повороте телефона на [rotation]. */
     private fun outputSize(lens: CameraLens, rotation: Int): Pair<Int, Int> {
-        val r = openResolution
+        val r = current.capture
         val naturalPortrait = lens.sensorOrientation % 180 == 90
         val landscape = (rotation % 180 == 90) == naturalPortrait
         return if (landscape) r.width to r.height else r.height to r.width
@@ -458,7 +490,9 @@ class Engine private constructor(private val context: Context) : StreamServer.Li
 
     override fun onHighSpeedFailed() {
         main.post {
-            setTuning(current.tuning.copy(highSpeed = false))
+            // Частоту 60 к/с при 720p тоже даёт этот режим.
+            changeSettings { it.copy(fps = 30) }
+            setHighSpeed(false)
             mutableState.update { it.copy(highSpeedFailed = true) }
         }
     }

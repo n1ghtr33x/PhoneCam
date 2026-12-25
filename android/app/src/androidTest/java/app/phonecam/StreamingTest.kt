@@ -251,30 +251,29 @@ class StreamingTest {
         }
     }
 
-    /** Переключатель перезапускает камеру и кодер на ходу: видео должно продолжиться в обе стороны. */
-    @Test fun lowLatencyKeepsVideoAndModesAreListed() {
+    /** Проверка 60 к/с на время перезапускает камеру: после неё видео должно продолжиться как раньше. */
+    @Test fun listsModesAndProbes60() {
         ActivityScenario.launch(MainActivity::class.java).use {
             connect()
             until("welcome", done = control("welcome"))
+            set("lens", "front") // у неё в эмуляторе есть 1080p
             frames(5)
             waitForUi("start2", By.desc("Настройки"))
             device.findObject(By.desc("Настройки")).click()
-            for (state in listOf(true, false)) {
-                waitForUi("latency-$state", By.desc("Низкая задержка"))
-                device.findObject(By.desc("Без обработки"))?.click() // есть не у каждой камеры
-                device.findObject(By.desc("Низкая задержка")).click()
-                until("новая конфигурация") { it.type == Protocol.VIDEO_CONFIG }
-                val key = until("ключевой кадр") { it.type == Protocol.VIDEO_FRAME }
-                assertEquals(Protocol.FLAG_KEYFRAME, key.flags)
-                frames(10)
-            }
+            waitForUi("video", By.desc("Зеркально"))
             repeat(4) {
-                if (!device.hasObject(By.text("Режимы камеры"))) device.swipe(device.displayWidth / 2, device.displayHeight * 3 / 4,
+                if (!device.hasObject(By.text("Проверить 1080p 60 к/с"))) device.swipe(device.displayWidth / 2, device.displayHeight * 3 / 4,
                     device.displayWidth / 2, device.displayHeight / 3, 30)
             }
             waitForUi("timings", By.textContains("сжатие"))
             device.findObject(By.text("Режимы камеры")).click()
             waitForUi("modes", By.textContains("Частоты:"))
+            device.findObject(By.text("Закрыть")).click()
+            device.wait(Until.findObject(By.text("Проверить 1080p 60 к/с")), 5000).click()
+            waitForUi("probe", By.textContains("просили 60"))
+            val now = SystemClock.elapsedRealtimeNanos() / 1000
+            until("кадр после проверки") { it.type == Protocol.VIDEO_FRAME && it.timestamp > now }
+            frames(20)
             send(JSONObject().put("type", "bye"))
         }
     }

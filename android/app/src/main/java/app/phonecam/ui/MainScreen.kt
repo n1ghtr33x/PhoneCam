@@ -67,6 +67,7 @@ import app.phonecam.UiState
 import app.phonecam.protocol.CameraSettings
 import app.phonecam.protocol.CaptureOrientation
 import app.phonecam.protocol.Protocol
+import app.phonecam.protocol.Resolution
 import kotlinx.coroutines.delay
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -156,7 +157,7 @@ private fun StatusPanel(state: UiState) {
             Text(state.address?.let { "$it:${Protocol.PORT}" } ?: "Нет Wi-Fi, доступно подключение по USB",
                 color = Color.LightGray, style = MaterialTheme.typography.bodySmall)
         }
-        Text("${state.settings.resolution.title} · ${state.settings.fps} fps", color = Color.White, style = MaterialTheme.typography.bodySmall)
+        Text("${state.capture.title} · ${state.settings.fps} fps", color = Color.White, style = MaterialTheme.typography.bodySmall)
     }
 }
 
@@ -219,11 +220,11 @@ private fun SettingsSheet(state: UiState, engine: Engine, close: () -> Unit) {
             Choice("Ключевой кадр", listOf(1, 2), s.keyframeInterval, { "раз в $it с" }) { v -> change { it.copy(keyframeInterval = v) } }
             Choice("Ориентация", CaptureOrientation.entries, s.orientation, { it.title }) { v -> change { it.copy(orientation = v) } }
             Toggle("Зеркально", s.mirror) { v -> change { it.copy(mirror = v) } }
-            Toggle("Низкая задержка", state.tuning.lowLatency) { engine.setTuning(state.tuning.copy(lowLatency = it)) }
-            if (engine.canSkipProcessing(s.lens))
-                Toggle("Без обработки", state.tuning.noProcessing) { engine.setTuning(state.tuning.copy(noProcessing = it)) }
-            if (engine.canHighSpeed(s.lens))
-                Toggle("Скоростной 720p", state.tuning.highSpeed) { engine.setTuning(state.tuning.copy(highSpeed = it)) }
+            if (engine.canHighSpeed(s.lens)) {
+                Toggle("Скоростной 720p", state.highSpeed, engine::setHighSpeed)
+                Text("Задержка меньше, но картинка менее чёткая и темнее, а телефон греется сильнее.", style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
             if (state.highSpeedFailed) Text("Телефон не включил скоростной режим, съёмка идёт как обычно.", color = MaterialTheme.colorScheme.error)
 
             Title("Изображение")
@@ -243,7 +244,7 @@ private fun SettingsSheet(state: UiState, engine: Engine, close: () -> Unit) {
             Toggle("Передавать микрофон", s.audio) { v -> change { it.copy(audio = v) } }
 
             Title("Диагностика")
-            val timings by produceState("", state.tuning) {
+            val timings by produceState("") {
                 while (true) {
                     value = engine.timings()
                     delay(1000)
@@ -252,6 +253,9 @@ private fun SettingsSheet(state: UiState, engine: Engine, close: () -> Unit) {
             Text("Задержка в телефоне: $timings", Modifier.padding(vertical = 4.dp))
             var modes by remember { mutableStateOf<String?>(null) }
             TextButton({ modes = engine.cameraModes() }) { Text("Режимы камеры") }
+            if (lens?.formats?.any { it.resolution == Resolution.HD1080 && it.maxFps < 60 } == true)
+                TextButton(engine::probeFullHd60) { Text("Проверить 1080p 60 к/с") }
+            state.probe?.let { Text(it) }
             modes?.let { CameraModes(it) { modes = null } }
 
             Title("Подключение")

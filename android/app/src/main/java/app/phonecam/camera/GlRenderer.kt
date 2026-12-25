@@ -53,6 +53,9 @@ class GlRenderer {
     /** От съёмки до получения кадра приложением, мс, сглажено. */
     @Volatile var cameraMs = 0.0
         private set
+    /** Сколько кадров прислала камера, вместе с лишними. */
+    @Volatile var received = 0L
+        private set
     @Volatile private var fastestMs = Double.MAX_VALUE
     @Volatile private var slowestMs = 0.0
     private var frameIntervalNs = 0L
@@ -201,6 +204,7 @@ class GlRenderer {
         EGL14.eglMakeCurrent(display, idle, idle, context)
         surfaceTexture.updateTexImage()
         surfaceTexture.getTransformMatrix(cameraMatrix)
+        received++
         val age = (SystemClock.elapsedRealtimeNanos() - surfaceTexture.timestamp - timestampOffsetNs) / 1e6
         fastestMs = minOf(fastestMs, age)
         slowestMs = maxOf(slowestMs, age)

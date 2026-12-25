@@ -13,6 +13,8 @@ import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CameraMetadata
 import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.params.MeteringRectangle
+import android.hardware.camera2.params.OutputConfiguration
+import android.hardware.camera2.params.SessionConfiguration
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
@@ -39,27 +41,12 @@ class CameraLens(val lens: Lens, val cameraId: String, val baseZoom: Float, val 
     val isFront get() = lens == Lens.FRONT
     val sensorOrientation get() = characteristics.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
 
-    val canSkipProcessing get() =
-        characteristics.get(CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES)?.contains(CameraMetadata.NOISE_REDUCTION_MODE_OFF) == true ||
-            characteristics.get(CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES)?.contains(CameraMetadata.EDGE_MODE_OFF) == true
+    /** Скоростной режим 720p: есть не у каждого телефона. */
+    val highSpeedRange get() = CameraController.highSpeedRange(characteristics)
 
-    /** Постоянная скоростная частота для 720p. */
-    val highSpeedRange: Range<Int>? get() {
-        val map = characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: return null
-        val size = Size(Resolution.HD720.width, Resolution.HD720.height)
-        if (map.highSpeedVideoSizes?.contains(size) != true) return null
-        return map.getHighSpeedVideoFpsRangesFor(size).filter { it.lower == it.upper }.minByOrNull { it.upper }
-    }
+    /** Без скоростного режима такую частоту при 720p не получить. */
+    fun needsHighSpeed(fps: Int) = fps > CameraController.normalFps(characteristics, Resolution.HD720)
 }
-
-/** Способы уменьшить задержку камеры. */
-data class Tuning(
-    val lowLatency: Boolean = false,
-    /** Без шумоподавления и резкости. */
-    val noProcessing: Boolean = false,
-    /** 720p на скоростной частоте: каждый кадр готовится быстрее. */
-    val highSpeed: Boolean = false,
-)
 
 /** Camera2. Все операции выполняются на своём потоке. */
 class CameraController(context: Context, private val listener: Listener) {
@@ -80,7 +67,7 @@ class CameraController(context: Context, private val listener: Listener) {
     private var lens: CameraLens? = null
     private var output: Surface? = null
     private var settings = CameraSettings()
-    private var tuning = Tuning()
+    private var highSpeed = false
     private var device: CameraDevice? = null
     private var session: CameraCaptureSession? = null
     private var opening = false
@@ -88,13 +75,13 @@ class CameraController(context: Context, private val listener: Listener) {
     private var focusRegion: MeteringRectangle? = null
 
     /** Открывает камеру или переключает её. Размер кадра задаёт поверхность. */
-    fun open(lens: CameraLens, output: Surface, settings: CameraSettings, tuning: Tuning) = handler.post {
+    fun open(lens: CameraLens, output: Surface, settings: CameraSettings, highSpeed: Boolean) = handler.post {
         wanted = true
         val sameCamera = this.lens?.cameraId == lens.cameraId && device != null
         this.lens = lens
         this.output = output
         this.settings = settings
-        this.tuning = tuning
+        this.highSpeed = highSpeed
         focusRegion = null
         if (sameCamera) createSession() else {
             closeDevice()
@@ -171,6 +158,7 @@ class CameraController(context: Context, private val listener: Listener) {
                 override fun onError(camera: CameraDevice, error: Int) {
                     Log.e("PhoneCam", "Ошибка камеры $error")
                     lost(camera)
+                    if (highSpeed) highSpeedFailed(null)
                 }
             }, handler)
         } catch (e: CameraAccessException) {
@@ -213,13 +201,13 @@ class CameraController(context: Context, private val listener: Listener) {
     private fun createSession() {
         val camera = device ?: return
         val surface = output ?: return
-        val fast = tuning.highSpeed
+        val fast = highSpeed
         val broken = { e: Exception? -> if (fast) highSpeedFailed(e) else failed(e) }
         try {
             val callback = object : CameraCaptureSession.StateCallback() {
                 override fun onConfigured(created: CameraCaptureSession) {
                     // Пока сессия создавалась, режим могли сменить: её место займёт следующая.
-                    if (device !== camera || fast != tuning.highSpeed) return
+                    if (device !== camera || fast != highSpeed) return
                     session = created
                     repeat()
                     if (settings.afLock) trigger(CameraMetadata.CONTROL_AF_TRIGGER_START)
@@ -227,11 +215,16 @@ class CameraController(context: Context, private val listener: Listener) {
                 }
 
                 override fun onConfigureFailed(failed: CameraCaptureSession) {
-                    if (device === camera && fast == tuning.highSpeed) broken(null)
+                    if (device === camera && fast == highSpeed) broken(null)
                 }
             }
             if (fast) camera.createConstrainedHighSpeedCaptureSession(listOf(surface), callback, handler)
-            else camera.createCaptureSession(listOf(surface), callback, handler)
+            else if (Build.VERSION.SDK_INT >= 28) {
+                // Частоту, которой нет в списке, часть телефонов включает, только если знает о ней до начала съёмки.
+                val config = SessionConfiguration(SessionConfiguration.SESSION_REGULAR, listOf(OutputConfiguration(surface)), { handler.post(it) }, callback)
+                if (isUndeclared(lens?.characteristics, settings.fps)) request()?.let { config.sessionParameters = it.build() }
+                camera.createCaptureSession(config)
+            } else camera.createCaptureSession(listOf(surface), callback, handler)
         } catch (e: CameraAccessException) {
             broken(e)
         } catch (e: IllegalStateException) {
@@ -246,7 +239,7 @@ class CameraController(context: Context, private val listener: Listener) {
     private fun highSpeedFailed(e: Exception?) {
         Log.w("PhoneCam", "Скоростной режим не включился: ${e?.message}")
         session = null
-        tuning = tuning.copy(highSpeed = false) // повторный отказ о том же не нужен
+        highSpeed = false // повторный отказ о том же не нужен
         listener.onHighSpeedFailed()
     }
 
@@ -255,13 +248,11 @@ class CameraController(context: Context, private val listener: Listener) {
         val lens = lens ?: return null
         val c = lens.characteristics
         val s = settings
-        // Режим записи обрабатывает кадр дольше ради качества, режим превью отдаёт его быстрее.
-        val template = if (tuning.lowLatency) CameraDevice.TEMPLATE_PREVIEW else CameraDevice.TEMPLATE_RECORD
-        return camera.createCaptureRequest(template).apply {
+        return camera.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply {
             addTarget(output ?: return null)
             set(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_AUTO)
             set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_ON)
-            set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, lens.highSpeedRange?.takeIf { tuning.highSpeed } ?: fpsRange(c, s.fps))
+            set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, lens.highSpeedRange?.takeIf { highSpeed } ?: fpsRange(c, s.fps))
             set(CaptureRequest.CONTROL_AE_LOCK, s.aeLock)
             set(CaptureRequest.CONTROL_AWB_LOCK, s.wbLock)
             val step = c.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP)?.toDouble() ?: 0.0
@@ -281,13 +272,7 @@ class CameraController(context: Context, private val listener: Listener) {
             }
             if (lens.capability.hasTorch)
                 set(CaptureRequest.FLASH_MODE, if (s.torch > 0.01) CameraMetadata.FLASH_MODE_TORCH else CameraMetadata.FLASH_MODE_OFF)
-            if (tuning.noProcessing) {
-                if (c.get(CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES)?.contains(CameraMetadata.NOISE_REDUCTION_MODE_OFF) == true)
-                    set(CaptureRequest.NOISE_REDUCTION_MODE, CameraMetadata.NOISE_REDUCTION_MODE_OFF)
-                if (c.get(CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES)?.contains(CameraMetadata.EDGE_MODE_OFF) == true)
-                    set(CaptureRequest.EDGE_MODE, CameraMetadata.EDGE_MODE_OFF)
-            }
-            val stabilized = !tuning.highSpeed && s.stabilization != Stabilization.OFF && Stabilization.STANDARD in lens.capability.stabilization
+            val stabilized = !highSpeed && s.stabilization != Stabilization.OFF && Stabilization.STANDARD in lens.capability.stabilization
             set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
                 if (stabilized) CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_ON else CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF)
             val zoom = lens.baseZoom * s.zoom.toFloat().coerceIn(1f, lens.capability.maxZoom.toFloat())
@@ -323,12 +308,12 @@ class CameraController(context: Context, private val listener: Listener) {
             action(current)
         } catch (e: CameraAccessException) {
             Log.w("PhoneCam", "Камера: ${e.message}")
-            if (tuning.highSpeed) highSpeedFailed(e)
+            if (highSpeed) highSpeedFailed(e)
         } catch (e: IllegalStateException) {
             Log.w("PhoneCam", "Камера закрывается: ${e.message}")
         } catch (e: IllegalArgumentException) {
             Log.w("PhoneCam", "Камера отклонила настройку: ${e.message}")
-            if (tuning.highSpeed) highSpeedFailed(e)
+            if (highSpeed) highSpeedFailed(e)
         }
     }
 
@@ -372,7 +357,6 @@ class CameraController(context: Context, private val listener: Listener) {
             Частоты: ${rates ?: "нет"}
             Размеры: ${sizes.joinToString().ifEmpty { "нет" }}
             Скоростной режим: ${fast.orEmpty().ifEmpty { "нет" }}
-            Шумоподавление: ${c.get(CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES)?.joinToString()}, резкость: ${c.get(CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES)?.joinToString()}
             Уровень ${c.get(CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL)}, очередь до ${c.get(CameraCharacteristics.REQUEST_PIPELINE_MAX_DEPTH)} кадров, часы ${c.get(CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE)}
         """.trimIndent()
     }
@@ -447,22 +431,41 @@ class CameraController(context: Context, private val listener: Listener) {
     private fun formats(c: CameraCharacteristics): List<FormatCapability> {
         val map = c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: return emptyList()
         val sizes = map.getOutputSizes(SurfaceTexture::class.java)?.toSet() ?: return emptyList()
-        val maxRange = c.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)?.maxOfOrNull { it.upper } ?: 30
         return Resolution.entries.mapNotNull { r ->
             val size = Size(r.width, r.height)
             if (size !in sizes) return@mapNotNull null
-            val frame = map.getOutputMinFrameDuration(SurfaceTexture::class.java, size)
-            FormatCapability(r, if (maxRange >= 60 && frame in 1..17_000_000L) 60 else 30)
+            FormatCapability(r, if (r == Resolution.HD720 && highSpeedRange(c) != null) 60 else normalFps(c, r))
         }
     }
 
     private fun fpsRange(c: CameraCharacteristics, fps: Int): Range<Int> {
         val ranges = c.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES) ?: return Range(fps, fps)
+        if (isUndeclared(c, fps)) return Range(fps, fps)
         // Постоянная частота лучше плавающей, а потом — ближайшая по верхней границе.
         return ranges.minBy { abs(it.upper - fps) * 1000 + (fps - it.lower).coerceAtLeast(0) }
     }
 
+    /** Список телефона бывает неполным: 60 к/с включаются и без него, если проверка в приложении удалась. */
+    private fun isUndeclared(c: CameraCharacteristics?, fps: Int) =
+        fps > 30 && c?.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)?.any { it.upper >= fps } == false
+
     companion object {
+        /** Частота обычной съёмки: 60 или 30. */
+        fun normalFps(c: CameraCharacteristics, r: Resolution): Int {
+            val maxRange = c.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)?.maxOfOrNull { it.upper } ?: 30
+            val frame = c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+                ?.getOutputMinFrameDuration(SurfaceTexture::class.java, Size(r.width, r.height)) ?: 0
+            return if (maxRange >= 60 && frame in 1..17_000_000L) 60 else 30
+        }
+
+        /** Постоянная скоростная частота для 720p. */
+        fun highSpeedRange(c: CameraCharacteristics): Range<Int>? {
+            val map = c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: return null
+            val size = Size(Resolution.HD720.width, Resolution.HD720.height)
+            if (map.highSpeedVideoSizes?.contains(size) != true) return null
+            return map.getHighSpeedVideoFpsRangesFor(size).filter { it.lower == it.upper && it.upper >= 60 }.minByOrNull { it.upper }
+        }
+
         /** Точка вертикальной картинки → точка сенсора: картинка получена поворотом по часовой стрелке на [orientation]. */
         fun toSensor(x: Float, y: Float, orientation: Int): Pair<Float, Float> = when (orientation) {
             90 -> y to 1 - x

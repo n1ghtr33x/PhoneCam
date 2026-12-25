@@ -12,8 +12,8 @@ import android.util.Log
 import android.view.Surface
 
 /** Аппаратный H.264 без B-кадров. Android отдаёт Annex B, а SPS и PPS — отдельным буфером. */
-class VideoEncoder(val width: Int, val height: Int, val fps: Int, val keyframeInterval: Int, val lowLatency: Boolean,
-    bitrate: Int, private val listener: Listener) {
+class VideoEncoder(val width: Int, val height: Int, val fps: Int, val keyframeInterval: Int, bitrate: Int,
+    private val listener: Listener) {
 
     interface Listener {
         fun onConfig(encoder: VideoEncoder, parameterSets: ByteArray)
@@ -64,7 +64,7 @@ class VideoEncoder(val width: Int, val height: Int, val fps: Int, val keyframeIn
     private fun open(bitrate: Int, callback: MediaCodec.Callback): MediaCodec {
         // Не каждый кодер принимает все пожелания, поэтому набор постепенно упрощается.
         var failure: Exception? = null
-        for (level in (if (lowLatency) -1 else 0)..2) {
+        for (level in 0..2) {
             val candidate = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
             try {
                 candidate.setCallback(callback, Handler(thread.looper))
@@ -92,8 +92,6 @@ class VideoEncoder(val width: Int, val height: Int, val fps: Int, val keyframeIn
             setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_SDR_VIDEO)
             setInteger(MediaFormat.KEY_PRIORITY, 0) // реальное время
         }
-        // Просит кодер работать с запасом скорости: кадр готов раньше, но телефон греется сильнее.
-        if (level < 0) setInteger(MediaFormat.KEY_OPERATING_RATE, fps * 4)
         if (level < 1) {
             setInteger(MediaFormat.KEY_LATENCY, 1)
             setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR)
