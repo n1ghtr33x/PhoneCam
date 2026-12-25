@@ -163,7 +163,7 @@ class Engine private constructor(private val context: Context) : StreamServer.Li
         if (allowed) changeSettings { it.copy(audio = true) }
     }
 
-    /** Кнопка в уведомлении. */
+    /** Кнопка в уведомлении или закрытие приложения. */
     fun stopStreaming() {
         stopService()
         if (!visible) refresh() else server?.let {

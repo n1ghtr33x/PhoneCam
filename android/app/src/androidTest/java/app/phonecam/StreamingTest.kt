@@ -1,6 +1,7 @@
 package app.phonecam
 
 import android.Manifest
+import android.app.ActivityManager
 import android.media.MediaCodec
 import android.media.MediaFormat
 import android.os.Build
@@ -169,6 +170,28 @@ class StreamingTest {
             frames(20)
 
             send(JSONObject().put("type", "bye"))
+        }
+    }
+
+    /** Смахнули из недавних: камера и передача должны остановиться, хотя свёрнутое приложение работает дальше. */
+    @Test fun stopsWhenClosedFromRecents() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        ActivityScenario.launch(MainActivity::class.java).use {
+            connect()
+            frames(5)
+            device.pressHome()
+            device.wait(Until.gone(By.pkg("app.phonecam")), 5000)
+            frames(20)
+            context.getSystemService(ActivityManager::class.java).appTasks.forEach { it.finishAndRemoveTask() }
+
+            val deadline = SystemClock.elapsedRealtime() + 15_000
+            var closed = false
+            while (!closed && SystemClock.elapsedRealtime() < deadline)
+                closed = try { Packet.read(input) == null } catch (_: java.io.IOException) { true }
+            assertTrue("Телефон продолжает передавать", closed)
+            val engine = Engine.get(context)
+            while (engine.state.value.status.camera != "stopped" && SystemClock.elapsedRealtime() < deadline) Thread.sleep(100)
+            assertEquals("stopped", engine.state.value.status.camera)
         }
     }
 
