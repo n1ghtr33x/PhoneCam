@@ -101,7 +101,7 @@ private struct StatusPanel: View {
                 Text(detail).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             }
             Spacer()
-            Text("\(model.settings.resolution.title) · \(model.settings.fps) fps")
+            Text("\(model.settings.resolution.title) · \(model.settings.fps) к/с")
                 .font(.caption.monospacedDigit())
         }
         .padding(12)
