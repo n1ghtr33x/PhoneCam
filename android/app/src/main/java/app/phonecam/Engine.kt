@@ -524,13 +524,17 @@ class Engine private constructor(private val context: Context) : StreamServer.Li
         val manager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         val request = NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build()
         manager.registerNetworkCallback(request, object : ConnectivityManager.NetworkCallback() {
+            private var latest: Network? = null
+
             override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) {
                 val address = properties.linkAddresses.map { it.address }.filterIsInstance<Inet4Address>().firstOrNull()?.hostAddress
+                latest = network
                 main.post { networkChanged(address) }
             }
 
             override fun onLost(network: Network) {
-                main.post { networkChanged(null) }
+                // При переходе между сетями старая пропадает уже после появления новой.
+                if (network == latest) main.post { networkChanged(null) }
             }
         })
     }

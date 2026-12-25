@@ -7,15 +7,18 @@ import java.io.ByteArrayOutputStream
 import java.io.DataOutputStream
 import java.io.IOException
 import java.net.DatagramPacket
+import java.net.DatagramSocket
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.MulticastSocket
 import java.net.NetworkInterface
+import java.net.SocketAddress
 import kotlin.concurrent.thread
 
 /**
  * Отвечает студии на поиск `_phonecam._tcp`. Системный NsdManager не подходит: студия спрашивает с обычного порта и
  * ждёт ответ прямо на него (RFC 6762, 6.7), а встроенный ответчик Android так делает не на всех версиях.
+ * Роутер может не передавать multicast в Wi-Fi, поэтому тот же запрос принимается и на UDP-порту PhoneCam.
  */
 class MdnsResponder(context: Context, private val service: String, private val instance: String, private val port: Int,
     private val text: Map<String, String>) {
@@ -23,58 +26,74 @@ class MdnsResponder(context: Context, private val service: String, private val i
     private val lock = (context.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager)
         .createMulticastLock("phonecam-mdns").apply { setReferenceCounted(false) }
 
-    @Volatile private var socket: MulticastSocket? = null
-    @Volatile private var running = false
+    private val sockets = mutableSetOf<DatagramSocket>()
+    private var running = false
 
     fun start() {
-        running = true
+        synchronized(sockets) { running = true }
         lock.acquire()
-        thread(name = "mdns", isDaemon = true) {
-            while (running) {
-                try {
-                    listen()
-                } catch (e: IOException) {
-                    if (!running) break
-                    Log.w("PhoneCam", "mDNS: ${e.message}")
-                    Thread.sleep(2000) // сеть пропала или сменилась
-                }
-            }
+        serve("mdns", ::openMulticast)
+        serve("discovery") {
+            // После перезапуска прежний сокет ещё может закрываться.
+            DatagramSocket(null as SocketAddress?).also { it.reuseAddress = true; it.bind(InetSocketAddress(port)) }
         }
     }
 
     fun stop() {
-        running = false
-        socket?.close()
+        synchronized(sockets) {
+            running = false
+            sockets.forEach { it.close() }
+        }
         if (lock.isHeld) lock.release()
     }
 
-    private fun listen() {
-        val group = InetSocketAddress(InetAddress.getByName("224.0.0.251"), MDNS_PORT)
-        MulticastSocket(MDNS_PORT).use { opened ->
-            socket = opened
-            for (network in NetworkInterface.getNetworkInterfaces()) {
-                try {
-                    if (network.isUp && network.supportsMulticast()) opened.joinGroup(group, network)
-                } catch (e: IOException) {
-                    Log.d("PhoneCam", "mDNS не слушает ${network.name}: ${e.message}")
-                }
+    private fun isRunning() = synchronized(sockets) { running }
+
+    private fun serve(name: String, open: () -> DatagramSocket) = thread(name = name, isDaemon = true) {
+        while (isRunning()) {
+            try {
+                answer(open())
+            } catch (e: IOException) {
+                if (!isRunning()) break
+                Log.w("PhoneCam", "$name: ${e.message}")
+                Thread.sleep(2000) // сеть пропала или сменилась
             }
+        }
+    }
+
+    private fun openMulticast() = MulticastSocket(MDNS_PORT).apply {
+        for (network in NetworkInterface.getNetworkInterfaces()) {
+            try {
+                if (network.isUp && network.supportsMulticast()) joinGroup(GROUP, network)
+            } catch (e: IOException) {
+                Log.d("PhoneCam", "mDNS не слушает ${network.name}: ${e.message}")
+            }
+        }
+    }
+
+    private fun answer(socket: DatagramSocket) = socket.use { opened ->
+        // stop() мог прийти, пока сокет открывался.
+        if (!synchronized(sockets) { running && sockets.add(opened) }) return@use
+        try {
             val question = encodeName(service)
             val answer = buildAnswer(service, instance, port, text)
             val packet = DatagramPacket(ByteArray(9000), 9000)
-            while (running) {
+            while (isRunning()) {
                 packet.length = packet.data.size
                 opened.receive(packet)
                 val isQuery = packet.length > 12 && packet.data[2].toInt() and 0x80 == 0
                 if (!isQuery || !contains(packet.data, packet.length, question)) continue
-                val target = if (packet.port == MDNS_PORT) group else InetSocketAddress(packet.address, packet.port)
+                val target = if (packet.port == MDNS_PORT) GROUP else InetSocketAddress(packet.address, packet.port)
                 opened.send(DatagramPacket(answer, answer.size, target))
             }
+        } finally {
+            synchronized(sockets) { sockets -= opened }
         }
     }
 
     companion object {
         private const val MDNS_PORT = 5353
+        private val GROUP = InetSocketAddress(InetAddress.getByAddress(byteArrayOf(224.toByte(), 0, 0, 251.toByte())), MDNS_PORT)
         private const val PTR = 12
         private const val TXT = 16
         private const val SRV = 33

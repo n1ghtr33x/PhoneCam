@@ -6,6 +6,7 @@
 |---|---|
 | TCP-порт | `47800` |
 | Bonjour | `_phonecam._tcp`, домен `local.` |
+| Поиск без multicast | Android: тот же запрос `_phonecam._tcp.local` широковещательно на UDP `47800`, ответ приходит отправителю |
 | TXT-записи | `v` — версия протокола, `id` — UUID установки, `model` — модель (`iPhone15,2`) |
 | USB | тот же порт через usbmuxd (`Connect`, PortNumber = htons(47800)) |
 

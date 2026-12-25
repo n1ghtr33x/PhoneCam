@@ -13,6 +13,7 @@ import androidx.test.uiautomator.By
 import androidx.test.uiautomator.BySelector
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.Until
+import app.phonecam.net.MdnsResponder
 import app.phonecam.protocol.Packet
 import app.phonecam.protocol.Protocol
 import org.json.JSONObject
@@ -24,8 +25,14 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.DataInputStream
 import java.io.File
+import java.net.DatagramPacket
+import java.net.Inet4Address
+import java.net.InetSocketAddress
+import java.net.MulticastSocket
+import java.net.NetworkInterface
 import java.net.Socket
 import java.nio.ByteBuffer
+import java.util.UUID
 import kotlin.concurrent.thread
 
 /** Ведёт себя как студия: подключается к приложению, получает видео с камеры эмулятора и меняет настройки. */
@@ -46,11 +53,11 @@ class StreamingTest {
         socket?.close()
     }
 
-    private fun connect() {
+    private fun connect(host: String = "127.0.0.1", clientId: String = "test") {
         val deadline = SystemClock.elapsedRealtime() + 30_000
         while (true) {
             try {
-                socket = Socket("127.0.0.1", Protocol.PORT).apply { soTimeout = 60_000 } // камера эмулятора медленная
+                socket = Socket(host, Protocol.PORT).apply { soTimeout = 60_000 } // камера эмулятора медленная
                 break
             } catch (e: java.io.IOException) {
                 if (SystemClock.elapsedRealtime() > deadline) throw e
@@ -58,7 +65,7 @@ class StreamingTest {
             }
         }
         input = DataInputStream(socket!!.getInputStream().buffered())
-        send(JSONObject("""{"type":"hello","protocol":1,"minProtocol":1,"clientId":"test","name":"Test PC"}"""))
+        send(JSONObject("""{"type":"hello","protocol":1,"minProtocol":1,"clientId":"$clientId","name":"Test PC"}"""))
         // Студия шлёт heartbeat независимо от видео: без него телефон через 5 секунд закрывает соединение.
         thread(isDaemon = true) {
             try {
@@ -162,6 +169,77 @@ class StreamingTest {
             frames(20)
 
             send(JSONObject().put("type", "bye"))
+        }
+    }
+
+    /** Адрес телефона в Wi-Fi. Соединение на него приложение видит как сетевое, а не как USB. */
+    private fun wifiAddress(): Inet4Address {
+        val deadline = SystemClock.elapsedRealtime() + 60_000
+        while (SystemClock.elapsedRealtime() < deadline) {
+            NetworkInterface.getByName("wlan0")?.takeIf { it.isUp }?.inetAddresses?.toList()
+                ?.filterIsInstance<Inet4Address>()?.firstOrNull()?.let { return it }
+            Thread.sleep(500)
+        }
+        throw AssertionError("Нет Wi-Fi")
+    }
+
+    /** Спрашивает так же, как студия. Возвращает true, если телефон ответил. */
+    private fun discovers(target: InetSocketAddress, seconds: Int = 20): Boolean {
+        val query = byteArrayOf(0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0) + MdnsResponder.encodeName(Protocol.SERVICE) +
+            byteArrayOf(0, 12, 0x80.toByte(), 1)
+        val deadline = SystemClock.elapsedRealtime() + seconds * 1000
+        while (SystemClock.elapsedRealtime() < deadline) {
+            try {
+                MulticastSocket(InetSocketAddress(wifiAddress(), 0)).use { studio ->
+                    studio.networkInterface = NetworkInterface.getByName("wlan0")
+                    studio.soTimeout = 1000
+                    studio.send(DatagramPacket(query, query.size, target))
+                    val answer = DatagramPacket(ByteArray(9000), 9000)
+                    studio.receive(answer)
+                    if (String(answer.data, 0, answer.length, Charsets.ISO_8859_1).contains("_phonecam")) return true
+                }
+            } catch (_: java.io.IOException) {
+                Thread.sleep(300)
+            }
+        }
+        return false
+    }
+
+    @Test fun connectsOverWifiAfterApproval() {
+        val id = UUID.randomUUID().toString()
+        ActivityScenario.launch(MainActivity::class.java).use {
+            connect(wifiAddress().hostAddress!!, id)
+            until("запрос разрешения", done = control("pending"))
+            waitForUi("approve", By.text("Разрешить"))
+            device.findObject(By.text("Разрешить")).click()
+            until("welcome", done = control("welcome"))
+            frames(5)
+            socket!!.close()
+
+            // Второй раз телефон уже не спрашивает.
+            connect(wifiAddress().hostAddress!!, id)
+            val first = until("ответ") { it.type == Protocol.CONTROL }
+            assertEquals("welcome", JSONObject(String(first.payload)).getString("type"))
+            send(JSONObject().put("type", "bye"))
+        }
+    }
+
+    @Test fun isFoundAgainAfterWifiReturns() {
+        val multicast = InetSocketAddress("224.0.0.251", 5353)
+        val own = { InetSocketAddress(wifiAddress(), Protocol.PORT) } // сюда приходит широковещательный запрос
+        ActivityScenario.launch(MainActivity::class.java).use {
+            assertTrue("не найден", discovers(multicast))
+            assertTrue("не найден без multicast", discovers(own()))
+            device.executeShellCommand("svc wifi disable")
+            try {
+                SystemClock.sleep(3000)
+            } finally {
+                device.executeShellCommand("svc wifi enable")
+            }
+            assertTrue("не найден после возврата Wi-Fi", discovers(multicast, 60))
+            assertTrue("не найден без multicast после возврата Wi-Fi", discovers(own()))
+            connect(wifiAddress().hostAddress!!, UUID.randomUUID().toString())
+            until("запрос разрешения", done = control("pending"))
         }
     }
 

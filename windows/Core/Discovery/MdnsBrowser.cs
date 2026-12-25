@@ -3,6 +3,7 @@ using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Text;
+using PhoneCam.Core.Protocol;
 
 namespace PhoneCam.Core.Discovery;
 
@@ -12,32 +13,37 @@ public sealed record WifiDevice(string Id, string Name, string Model, IPAddress 
 /// Поиск `_phonecam._tcp` через mDNS. Запрос уходит с обычного порта, поэтому телефон отвечает
 /// напрямую на него (RFC 6762, 6.7): порт 5353 занимать не нужно, а брандмауэр Windows
 /// пропускает одноадресный ответ на исходящий multicast.
+/// Многие роутеры не передают multicast из кабеля в Wi-Fi, поэтому тот же запрос уходит и широковещательно на порт PhoneCam.
 /// </summary>
 public static class MdnsBrowser
 {
     private static readonly IPEndPoint Multicast = new(IPAddress.Parse("224.0.0.251"), 5353);
 
-    public static async Task<IReadOnlyList<WifiDevice>> QueryAsync(string service, TimeSpan timeout, CancellationToken ct)
+    public static async Task<IReadOnlyList<WifiDevice>> QueryAsync(string service, TimeSpan timeout, CancellationToken ct,
+        int broadcastPort = ProtocolInfo.Port)
     {
         var found = new Dictionary<string, WifiDevice>();
         var query = DnsMessage.EncodeQuery(service);
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(timeout);
-        await Task.WhenAll(LocalAddresses().Select(a => QueryInterfaceAsync(a, query, service, found, deadline.Token)))
+        await Task.WhenAll(LocalAddresses().Select(a => QueryInterfaceAsync(a, query, service, broadcastPort, found, deadline.Token)))
             .ConfigureAwait(false);
         ct.ThrowIfCancellationRequested();
         lock (found) return found.Values.ToList();
     }
 
-    private static async Task QueryInterfaceAsync(IPAddress local, byte[] query, string service,
+    private static async Task QueryInterfaceAsync(UnicastIPAddressInformation address, byte[] query, string service, int broadcastPort,
         Dictionary<string, WifiDevice> found, CancellationToken ct)
     {
+        var local = address.Address;
         try
         {
-            using var socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+            using var socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp) { EnableBroadcast = true };
             socket.Bind(new IPEndPoint(local, 0));
             socket.SetSocketOption(SocketOptionLevel.IP, SocketOptionName.MulticastInterface, local.GetAddressBytes());
-            await socket.SendToAsync(query, Multicast, ct).ConfigureAwait(false);
+            await TrySendAsync(socket, query, Multicast, ct).ConfigureAwait(false);
+            if (address.PrefixLength < 31)
+                await TrySendAsync(socket, query, new IPEndPoint(Broadcast(local, address.PrefixLength), broadcastPort), ct).ConfigureAwait(false);
             var buffer = new byte[9000];
             while (true)
             {
@@ -48,7 +54,22 @@ public static class MdnsBrowser
             }
         }
         catch (OperationCanceledException) { }
-        catch (SocketException) { } // интерфейс пропал или не умеет multicast
+        catch (SocketException) { } // интерфейс пропал
+    }
+
+    /// <summary>Интерфейс может не уметь один из способов: второй всё равно нужно попробовать.</summary>
+    private static async Task TrySendAsync(Socket socket, byte[] query, IPEndPoint target, CancellationToken ct)
+    {
+        try { await socket.SendToAsync(query, target, ct).ConfigureAwait(false); }
+        catch (SocketException) { }
+    }
+
+    public static IPAddress Broadcast(IPAddress address, int prefixLength)
+    {
+        uint host = prefixLength == 0 ? uint.MaxValue : (1u << (32 - prefixLength)) - 1;
+        var bytes = new byte[4];
+        BinaryPrimitives.WriteUInt32BigEndian(bytes, BinaryPrimitives.ReadUInt32BigEndian(address.GetAddressBytes()) | host);
+        return new IPAddress(bytes);
     }
 
     public static IReadOnlyList<WifiDevice> Parse(ReadOnlySpan<byte> data, string service, IPAddress sender)
@@ -78,11 +99,10 @@ public static class MdnsBrowser
 
     private static bool Same(string a, string b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
 
-    private static IEnumerable<IPAddress> LocalAddresses() => NetworkInterface.GetAllNetworkInterfaces()
+    private static IEnumerable<UnicastIPAddressInformation> LocalAddresses() => NetworkInterface.GetAllNetworkInterfaces()
         .Where(i => i.OperationalStatus == OperationalStatus.Up && i.SupportsMulticast)
         .SelectMany(i => i.GetIPProperties().UnicastAddresses)
-        .Where(a => a.Address.AddressFamily == AddressFamily.InterNetwork)
-        .Select(a => a.Address);
+        .Where(a => a.Address.AddressFamily == AddressFamily.InterNetwork);
 }
 
 public sealed record DnsRecord(string Name, int Type, string Target = "", int Port = 0, IPAddress? Address = null,

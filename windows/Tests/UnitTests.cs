@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Sockets;
 using PhoneCam.Core.Discovery;
 using PhoneCam.Core.Net;
 using PhoneCam.Core.Protocol;
@@ -82,6 +83,27 @@ public class DiscoveryTests
         var found = await MdnsBrowser.QueryAsync("_phonecamtest._tcp.local", TimeSpan.FromSeconds(1), default);
         Assert.Equal(new WifiDevice("sim", "Симулятор", "", IPAddress.Loopback, 1234), Assert.Single(found));
     }
+
+    /// <summary>Роутер не передал multicast: телефон слышит только широковещательный запрос.</summary>
+    [Fact]
+    public async Task FindsServiceOverBroadcast()
+    {
+        const string service = "_phonecambroadcast._tcp.local";
+        using var phone = new UdpClient(new IPEndPoint(IPAddress.Any, 0));
+        int port = ((IPEndPoint)phone.Client.LocalEndPoint!).Port;
+        var answer = MdnsResponder.BuildAnswer(service, "Pixel", 47800, new Dictionary<string, string> { ["id"] = "pixel" });
+        var query = MdnsBrowser.QueryAsync(service, TimeSpan.FromSeconds(2), default, port);
+        var request = await phone.ReceiveAsync().WaitAsync(TimeSpan.FromSeconds(2));
+        await phone.SendAsync(answer, request.RemoteEndPoint);
+        Assert.Equal("pixel", Assert.Single(await query).Id);
+    }
+
+    [Theory]
+    [InlineData("192.168.1.218", 24, "192.168.1.255")]
+    [InlineData("172.22.64.1", 20, "172.22.79.255")]
+    [InlineData("26.139.238.131", 8, "26.255.255.255")]
+    public void BroadcastAddress(string address, int prefix, string expected) =>
+        Assert.Equal(IPAddress.Parse(expected), MdnsBrowser.Broadcast(IPAddress.Parse(address), prefix));
 
     [Fact]
     public void SurvivesTruncatedAnswers()
