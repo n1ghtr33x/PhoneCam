@@ -270,8 +270,14 @@ class StreamingTest {
         ActivityScenario.launch(MainActivity::class.java).use {
             waitForUi("start", By.desc("Настройки"))
             device.findObject(By.desc("Настройки")).click()
-            waitForUi("settings", By.text("Битрейт"))
+            waitForUi("settings", By.text("Объектив"))
+            assertTrue("редкие настройки должны быть свёрнуты", !device.hasObject(By.text("Битрейт")))
         }
+    }
+
+    private fun scrollTo(text: String) = repeat(4) {
+        if (!device.hasObject(By.text(text))) device.swipe(device.displayWidth / 2, device.displayHeight * 3 / 4,
+            device.displayWidth / 2, device.displayHeight / 3, 30)
     }
 
     /** Проверка 60 к/с на время перезапускает камеру: после неё видео должно продолжиться как раньше. */
@@ -283,11 +289,10 @@ class StreamingTest {
             frames(5)
             waitForUi("start2", By.desc("Настройки"))
             device.findObject(By.desc("Настройки")).click()
-            waitForUi("video", By.desc("Зеркально"))
-            repeat(4) {
-                if (!device.hasObject(By.text("Проверить 1080p 60 к/с"))) device.swipe(device.displayWidth / 2, device.displayHeight * 3 / 4,
-                    device.displayWidth / 2, device.displayHeight / 3, 30)
-            }
+            waitForUi("video", By.text("Зеркально"))
+            scrollTo("Дополнительно")
+            device.findObject(By.text("Дополнительно")).click()
+            scrollTo("Проверить 1080p 60 к/с")
             waitForUi("timings", By.textContains("сжатие"))
             device.findObject(By.text("Режимы камеры")).click()
             waitForUi("modes", By.textContains("Частоты:"))

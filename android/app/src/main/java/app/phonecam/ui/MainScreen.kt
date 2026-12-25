@@ -3,26 +3,32 @@ package app.phonecam.ui
 import android.content.Context
 import android.view.SurfaceView
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.Camera
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FlashOff
 import androidx.compose.material.icons.filled.FlashOn
 import androidx.compose.material.icons.filled.Tune
@@ -49,6 +55,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -56,8 +63,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -157,7 +166,7 @@ private fun StatusPanel(state: UiState) {
             Text(state.address?.let { "$it:${Protocol.PORT}" } ?: "Нет Wi-Fi, доступно подключение по USB",
                 color = Color.LightGray, style = MaterialTheme.typography.bodySmall)
         }
-        Text("${state.capture.title} · ${state.settings.fps} fps", color = Color.White, style = MaterialTheme.typography.bodySmall)
+        Text("${state.capture.title} · ${state.settings.fps} к/с", color = Color.White, style = MaterialTheme.typography.bodySmall)
     }
 }
 
@@ -211,21 +220,20 @@ private fun SettingsSheet(state: UiState, engine: Engine, close: () -> Unit) {
     val change: ((CameraSettings) -> CameraSettings) -> Unit = engine::changeSettings
     ModalBottomSheet(close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 32.dp)) {
-            Title("Видео")
+            Title("Съёмка")
             Choice("Объектив", state.lenses.map { it.lens }, s.lens, { it.title }) { v -> change { it.copy(lens = v) } }
-            Choice("Разрешение", lens?.formats.orEmpty().map { it.resolution }, s.resolution, { it.title }) { v -> change { it.copy(resolution = v) } }
+            // Скоростной режим снимает только в 720p, поэтому выбирать нечего.
+            Choice("Разрешение", if (state.highSpeed) listOf(state.capture) else lens?.formats.orEmpty().map { it.resolution },
+                if (state.highSpeed) state.capture else s.resolution, { it.title }) { v -> change { it.copy(resolution = v) } }
             val maxFps = lens?.formats?.firstOrNull { it.resolution == s.resolution }?.maxFps ?: 30
             Choice("Кадров в секунду", if (maxFps >= 60) listOf(30, 60) else listOf(30), s.fps, { "$it" }) { v -> change { it.copy(fps = v) } }
-            Value("Битрейт", "${s.bitrateKbps / 1000} Мбит/с", s.bitrateKbps / 1000f, 1f..50f) { v -> change { it.copy(bitrateKbps = v.roundToInt() * 1000) } }
-            Choice("Ключевой кадр", listOf(1, 2), s.keyframeInterval, { "раз в $it с" }) { v -> change { it.copy(keyframeInterval = v) } }
-            Choice("Ориентация", CaptureOrientation.entries, s.orientation, { it.title }) { v -> change { it.copy(orientation = v) } }
-            Toggle("Зеркально", s.mirror) { v -> change { it.copy(mirror = v) } }
             if (engine.canHighSpeed(s.lens)) {
-                Toggle("Скоростной 720p", state.highSpeed, engine::setHighSpeed)
-                Text("Задержка меньше, но картинка менее чёткая и темнее, а телефон греется сильнее.", style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Toggle("Скоростной 720p", state.highSpeed, "Меньше задержка, но картинка темнее и менее чёткая, а телефон греется сильнее", engine::setHighSpeed)
             }
             if (state.highSpeedFailed) Text("Телефон не включил скоростной режим, съёмка идёт как обычно.", color = MaterialTheme.colorScheme.error)
+            Choice("Ориентация", CaptureOrientation.entries, s.orientation, { it.title }) { v -> change { it.copy(orientation = v) } }
+            Toggle("Зеркально", s.mirror) { v -> change { it.copy(mirror = v) } }
+            Toggle("Передавать микрофон", s.audio) { v -> change { it.copy(audio = v) } }
 
             Title("Изображение")
             Value("Зум", String.format(Locale.getDefault(), "%.1f×", s.zoom), s.zoom.toFloat(), 1f..maxOf(lens?.maxZoom?.toFloat() ?: 1f, 1.1f)) { v -> change { it.copy(zoom = v.toDouble()) } }
@@ -233,35 +241,38 @@ private fun SettingsSheet(state: UiState, engine: Engine, close: () -> Unit) {
                 Value("Экспозиция", String.format(Locale.getDefault(), "%+.1f EV", s.exposureBias), s.exposureBias.toFloat(),
                     lens.minExposureBias.toFloat()..lens.maxExposureBias.toFloat()) { v -> change { it.copy(exposureBias = v.toDouble()) } }
             }
-            Toggle("Зафиксировать экспозицию", s.aeLock) { v -> change { it.copy(aeLock = v) } }
-            Toggle("Зафиксировать фокус", s.afLock) { v -> change { it.copy(afLock = v) } }
-            Toggle("Зафиксировать баланс белого", s.wbLock) { v -> change { it.copy(wbLock = v) } }
-            lens?.stabilization?.takeIf { it.size > 1 }?.let { modes ->
-                Choice("Стабилизация", modes, s.stabilization, { it.title }) { v -> change { it.copy(stabilization = v) } }
-            }
-
-            Title("Звук")
-            Toggle("Передавать микрофон", s.audio) { v -> change { it.copy(audio = v) } }
-
-            Title("Диагностика")
-            val timings by produceState("") {
-                while (true) {
-                    value = engine.timings()
-                    delay(1000)
-                }
-            }
-            Text("Задержка в телефоне: $timings", Modifier.padding(vertical = 4.dp))
-            var modes by remember { mutableStateOf<String?>(null) }
-            TextButton({ modes = engine.cameraModes() }) { Text("Режимы камеры") }
-            if (lens?.formats?.any { it.resolution == Resolution.HD1080 && it.maxFps < 60 } == true)
-                TextButton(engine::probeFullHd60) { Text("Проверить 1080p 60 к/с") }
-            state.probe?.let { Text(it) }
-            modes?.let { CameraModes(it) { modes = null } }
 
             Title("Подключение")
             OutlinedTextField(state.deviceName, { engine.rename(it.take(40)) }, Modifier.fillMaxWidth(), label = { Text("Имя телефона") }, singleLine = true)
             Text("Адрес: ${state.address ?: "нет Wi-Fi"}, порт ${Protocol.PORT}", Modifier.padding(vertical = 12.dp))
-            TextButton({ engine.forgetComputers() }) { Text("Забыть разрешённые компьютеры") }
+
+            Spacer(Modifier.height(12.dp))
+            More("Дополнительно") {
+                Value("Битрейт", "${s.bitrateKbps / 1000} Мбит/с", s.bitrateKbps / 1000f, 1f..50f) { v -> change { it.copy(bitrateKbps = v.roundToInt() * 1000) } }
+                Choice("Ключевой кадр", listOf(1, 2), s.keyframeInterval, { "раз в $it с" }) { v -> change { it.copy(keyframeInterval = v) } }
+                lens?.stabilization?.takeIf { it.size > 1 }?.let { modes ->
+                    Choice("Стабилизация", modes, s.stabilization, { it.title }) { v -> change { it.copy(stabilization = v) } }
+                }
+                Toggle("Зафиксировать экспозицию", s.aeLock) { v -> change { it.copy(aeLock = v) } }
+                Toggle("Зафиксировать фокус", s.afLock) { v -> change { it.copy(afLock = v) } }
+                Toggle("Зафиксировать баланс белого", s.wbLock) { v -> change { it.copy(wbLock = v) } }
+                Action("Забыть разрешённые компьютеры") { engine.forgetComputers() }
+
+                Title("Диагностика")
+                val timings by produceState("") {
+                    while (true) {
+                        value = engine.timings()
+                        delay(1000)
+                    }
+                }
+                Text("Задержка в телефоне: $timings", Modifier.padding(vertical = 4.dp))
+                var modes by remember { mutableStateOf<String?>(null) }
+                Action("Режимы камеры") { modes = engine.cameraModes() }
+                if (lens?.formats?.any { it.resolution == Resolution.HD1080 && it.maxFps < 60 } == true)
+                    Action("Проверить 1080p 60 к/с", engine::probeFullHd60)
+                state.probe?.let { Text(it) }
+                modes?.let { CameraModes(it) { modes = null } }
+            }
         }
     }
 }
@@ -280,11 +291,32 @@ private fun CameraModes(text: String, close: () -> Unit) {
 private fun Title(text: String) = Text(text, Modifier.padding(top = 20.dp, bottom = 4.dp), color = MaterialTheme.colorScheme.primary,
     style = MaterialTheme.typography.titleMedium)
 
+/** Редкие настройки, свёрнутые до одной строки. */
 @Composable
-private fun Toggle(label: String, value: Boolean, onChange: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(label, Modifier.weight(1f))
-        Switch(value, onChange, Modifier.semantics { contentDescription = label })
+private fun More(label: String, content: @Composable () -> Unit) {
+    var open by rememberSaveable { mutableStateOf(false) }
+    Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).clickable(role = Role.Button) { open = !open }
+        .semantics { stateDescription = if (open) "Развёрнуто" else "Свёрнуто" }, verticalAlignment = Alignment.CenterVertically) {
+        Text(label, Modifier.weight(1f), color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.titleMedium)
+        Icon(if (open) Icons.Default.ExpandLess else Icons.Default.ExpandMore, null)
+    }
+    if (open) content()
+}
+
+/** Кнопка вровень с подписями настроек. */
+@Composable
+private fun Action(label: String, onClick: () -> Unit) =
+    TextButton(onClick, contentPadding = PaddingValues(0.dp)) { Text(label) }
+
+/** Переключается касанием в любом месте строки. */
+@Composable
+private fun Toggle(label: String, value: Boolean, hint: String? = null, onChange: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).toggleable(value, role = Role.Switch, onValueChange = onChange), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f).padding(end = 12.dp)) {
+            Text(label)
+            if (hint != null) Text(hint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Switch(value, null)
     }
 }
 
@@ -304,7 +336,9 @@ private fun <T> Choice(label: String, options: List<T>, selected: T, title: (T) 
     var open by remember { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth().height(52.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(label, Modifier.weight(1f))
-        Box {
+        // Когда вариант один, выбирать нечего: просто показываем его.
+        if (options.size < 2) Text(title(selected), Modifier.padding(horizontal = 14.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+        else Box {
             Surface({ open = true }, shape = RoundedCornerShape(10.dp), tonalElevation = 6.dp) {
                 Text(title(selected), Modifier.padding(horizontal = 14.dp, vertical = 9.dp))
             }
