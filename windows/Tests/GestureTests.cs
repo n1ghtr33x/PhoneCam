@@ -141,7 +141,7 @@ public class GestureTests
     public void RecordedPoseMatchesAnywhere()
     {
         static Hand Map(Hand h, Func<Vector2, Vector2> f) => h with { Points = h.Points.Select(f).ToArray() };
-        var g = GestureRecorder.Build([new([MakeHand(0.5f, V)], 0), new([MakeHand(0.5f, V)], 50), new([MakeHand(0.5f, V)], 100), new(None, 150)])!;
+        var g = Single([new([MakeHand(0.5f, V)], 0), new([MakeHand(0.5f, V)], 50), new([MakeHand(0.5f, V)], 100), new(None, 150)])!;
         Assert.Equal(1, g.Hands);
         Assert.True(g.Score([MakeHand(0.5f, V)]) > 0.95);
         Assert.True(g.Score([Map(MakeHand(0.5f, V), p => new(0.7f + (p.X - 0.5f) * 0.6f, 0.8f + (p.Y - 0.8f) * 0.6f))]) > 0.9);
@@ -149,12 +149,16 @@ public class GestureTests
         Assert.True(g.Score([MakeHand(0.5f, Open)]) < 0.5);
         Assert.True(g.Score([MakeHand(0.5f, Fist)]) < 0.5);
         Assert.Equal(0, g.Score(None));
-        var both = GestureRecorder.Build([new(Two(Open), 0), new(Two(Open), 50), new([MakeHand(0.5f, Open)], 100)])!;
+        var both = Single([new(Two(Open), 0), new(Two(Open), 50), new([MakeHand(0.5f, Open)], 100)])!;
         Assert.Equal(2, both.Hands);
         Assert.True(both.Score(Two(Open)) > 0.95);
         Assert.Equal(0, both.Score([MakeHand(0.5f, Open)]));
-        Assert.Null(GestureRecorder.Build([new(None, 0)]));
+        Assert.Null(Single([new(None, 0)]));
     }
+
+    /// <summary>Жест из одной записи, как их хранили до появления повторов.</summary>
+    private static RecordedGesture? Single(IReadOnlyList<GestureFrame> frames) =>
+        GestureRecorder.Take(frames) is { } t ? new RecordedGesture { Shapes = t.Shapes, Move = t.Move } : null;
 
     private static GestureFrame[] Sweep(float from, float to, bool[] pose, int count = 20, FaceBox? face = null) =>
         Enumerable.Range(0, count).Select(i => new GestureFrame([MakeHand(from + (to - from) * i / (count - 1), pose)], i * 50, face)).ToArray();
@@ -168,8 +172,8 @@ public class GestureTests
     [Fact]
     public void MotionFollowsRecordedPath()
     {
-        Assert.Null(GestureRecorder.Build(Sweep(0.5f, 0.5f, V))!.Move);
-        var g = GestureRecorder.Build(Sweep(0.3f, 0.7f, V))!;
+        Assert.Null(Single(Sweep(0.5f, 0.5f, V))!.Move);
+        var g = Single(Sweep(0.3f, 0.7f, V))!;
         Assert.Equal(24, g.Move!.Path.Length);
         Assert.Equal(1, Run(g, Sweep(0.3f, 0.7f, V)));
         Assert.Equal(1, Run(g, Sweep(0.25f, 0.75f, V, 14)));
@@ -180,18 +184,110 @@ public class GestureTests
 
         static GestureFrame[] Wave(int count) => Enumerable.Range(0, count)
             .Select(i => new GestureFrame([MakeHand(0.5f + 0.2f * MathF.Sin(i / (count - 1f) * MathF.PI * 2), Open)], i * 50)).ToArray();
-        var wave = GestureRecorder.Build(Wave(30))!;
+        var wave = Single(Wave(30))!;
+        Assert.True(wave.Move!.DurationMs > 1200); // разворот руки не обрывает запись
         Assert.Equal(1, Run(wave, Wave(30)));
         Assert.Equal(1, Run(wave, Wave(22)));
         Assert.Equal(0, Run(wave, Sweep(0.3f, 0.7f, Open)));
         Assert.Equal(0, Run(wave, Sweep(0.5f, 0.5f, Open, 30)));
     }
 
+    /// <summary>
+    /// Живой взмах при 30 к/с: рука стоит, разгоняется, тормозит и снова стоит. Угол в градусах: 0 — вправо, 90 — вниз.
+    /// </summary>
+    private static GestureFrame[] Swing(double ms, double size = 0.35, double angle = 0, int seed = 1, bool back = false, double noise = 0.003)
+    {
+        var random = new Random(seed);
+        double Ease(double t) => t <= 0 ? 0 : t >= 1 ? 1 : t * t * t * (10 - 15 * t + 6 * t * t);
+        double Jitter() => (random.NextDouble() - 0.5) * 2 * noise;
+        const double rest = 550;
+        double total = rest + ms + rest + (back ? ms + rest : 0);
+        return Enumerable.Range(0, (int)(total / 33)).Select(i =>
+        {
+            double t = i * 33.0, at = Ease((t - rest) / ms) - (back ? Ease((t - rest - ms - rest) / ms) : 0), a = angle * Math.PI / 180;
+            return new GestureFrame([MakeHand((float)(0.4 + at * size * Math.Cos(a) + Jitter()), Open, y: (float)(0.8 + at * size * Math.Sin(a) + Jitter()))], t);
+        }).ToArray();
+    }
+
+    private static RecordedGesture Trained(params GestureFrame[][] takes)
+    {
+        var session = new GestureSession();
+        Assert.All(takes, t => Assert.Null(session.Add(t)));
+        return new RecordedGesture().WithTakes(session.Takes);
+    }
+
+    private static RecordedGesture TrainedSwing() => Trained(
+        Swing(450), Swing(430, 0.37, 4, 2), Swing(390, 0.35, -5, 3), Swing(520, 0.33, 3, 4), Swing(460, 0.36, -2, 5));
+
+    /// <summary>Срабатывает такое же движение; медленное, быстрое не туда и наклонённое — нет.</summary>
+    [Fact]
+    public void SpeedAndDirectionMatter()
+    {
+        var g = TrainedSwing();
+        for (int seed = 10; seed < 20; seed++)
+        {
+            foreach (double ms in new[] { 380, 450, 540 }) Assert.Equal((ms, 1), (ms, Run(g, Swing(ms, seed: seed))));
+            foreach (double ms in new[] { 1000, 1500, 2500 }) Assert.Equal((ms, 0), (ms, Run(g, Swing(ms, seed: seed))));
+            foreach (double angle in new[] { 60, 90, 180, -90 }) Assert.Equal((angle, 0), (angle, Run(g, Swing(450, angle: angle, seed: seed))));
+        }
+        // Рука и точки дрожат втрое сильнее, повторы вразнобой: вдвое медленнее всё равно не подходит.
+        var shaky = Trained(Enumerable.Range(0, 5).Select(i => Swing(400 + 40 * i, seed: i, noise: 0.01)).ToArray());
+        for (int seed = 10; seed < 20; seed++)
+            Assert.Equal((1, 0), (Run(shaky, Swing(450, noise: 0.01, seed: seed)), Run(shaky, Swing(1100, noise: 0.01, seed: seed))));
+        // Без повторов, как раньше, медленный взмах засчитывался.
+        Assert.Equal(1, Run(Single(Swing(900))!, Swing(1400)));
+        var restored = JsonSerializer.Deserialize<RecordedGesture>(JsonSerializer.Serialize(g))!;
+        Assert.Equal((1, 0), (Run(restored, Swing(450)), Run(restored, Swing(1500))));
+    }
+
+    /// <summary>Рука вернулась после паузы: обратный путь в повтор не попадает.</summary>
+    [Fact]
+    public void TakeEndsWhenHandStops()
+    {
+        var move = GestureRecorder.Take(Swing(450, back: true))!.Move!;
+        Assert.InRange(move.DurationMs, 300, 700);
+        Assert.True(move.Path[^1][0] - move.Path[0][0] > move.Extent * 0.9);
+    }
+
+    [Fact]
+    public void SessionRejectsBadTakes()
+    {
+        var session = new GestureSession();
+        Assert.NotNull(session.Add([new(None, 0)]));
+        Assert.Null(session.Add(Swing(450)));
+        Assert.NotNull(session.Add(Swing(450, angle: 180)));  // в другую сторону
+        Assert.NotNull(session.Add(Swing(450, size: 0.01)));  // рука стояла
+        Assert.False(session.Failed);
+        Assert.Null(session.Add(Swing(480)));                 // удачный повтор сбрасывает счёт неудач
+        for (int i = 0; i < 3; i++) Assert.NotNull(session.Add([]));
+        Assert.True(session.Failed);
+    }
+
+    /// <summary>«Дозаписать»: непохожее исполнение того же жеста начинает узнаваться, старая запись — учитывать скорость.</summary>
+    [Fact]
+    public void MoreTakesExtendGesture()
+    {
+        var g = TrainedSwing();
+        Assert.Equal(0, Run(g, Swing(1000)));
+        var slow = new GestureSession(g);
+        for (int i = 0; i < GestureSession.Total; i++) Assert.Null(slow.Add(Swing(1000, seed: i)));
+        Assert.True(slow.Done);
+        var both = g.WithTakes(slow.Takes);
+        Assert.Equal((10, g.MoveTolerance), (both.Takes.Length, both.MoveTolerance));
+        Assert.Equal((1, 1), (Run(both, Swing(450)), Run(both, Swing(1000))));
+
+        var old = Single(Swing(450))! with { Name = "Взмах" };
+        var updated = old.WithTakes(TrainedSwing().Takes);
+        Assert.Equal(("Взмах", old.Id, 6), (updated.Name, updated.Id, updated.Takes.Length));
+        Assert.Equal((1, 0), (Run(updated, Swing(450)), Run(updated, Swing(1500))));
+        Assert.NotNull(new GestureSession(old).Add(Swing(450, size: 0.01)));
+    }
+
     [Fact]
     public void MotionIsRelativeToFace()
     {
         FaceBox face = new(0.45f, 0.1f, 0.1f, 0.2f), elsewhere = face with { X = 0.05f };
-        var g = GestureRecorder.Build(Sweep(0.3f, 0.7f, V, face: face))!;
+        var g = Single(Sweep(0.3f, 0.7f, V, face: face))!;
         Assert.Equal(0.2f, g.Move!.Unit);
         Assert.Equal(1, Run(g, Sweep(0.3f, 0.7f, V, face: face)));
         Assert.Equal(0, Run(g, Sweep(0.3f, 0.7f, V, face: elsewhere)));
@@ -300,7 +396,7 @@ public class GestureTests
     [Fact]
     public void CustomGestureRespectsAction()
     {
-        var fist = GestureRecorder.Build([new([MakeHand(0.5f, Fist)], 0)])! with { Action = GestureAction.Vanish };
+        var fist = Single([new([MakeHand(0.5f, Fist)], 0)])! with { Action = GestureAction.Vanish };
         bool Fires(bool hidden)
         {
             var controller = new GestureController();
@@ -315,7 +411,7 @@ public class GestureTests
     [Fact]
     public void OnlyChosenGestureFires()
     {
-        var fist = GestureRecorder.Build([new([MakeHand(0.5f, Fist)], 0)])!;
+        var fist = Single([new([MakeHand(0.5f, Fist)], 0)])!;
         bool Fires(GestureMode mode, Func<int, Hand[]> handsAt)
         {
             var controller = new GestureController();

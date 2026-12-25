@@ -66,7 +66,7 @@ public sealed partial class GestureItemViewModel : ObservableObject
     [ObservableProperty] private double _motionAccuracy;
     [ObservableProperty] private double _hold;
 
-    public GestureItemViewModel(RecordedGesture source, Action<GestureItemViewModel> remove)
+    public GestureItemViewModel(RecordedGesture source, Action<GestureItemViewModel> record, Action<GestureItemViewModel> remove)
     {
         _source = source;
         _name = source.Name;
@@ -74,11 +74,13 @@ public sealed partial class GestureItemViewModel : ObservableObject
         _strictness = (0.7 - source.Tolerance) / 0.5;
         _motionAccuracy = (0.6 - source.MoveTolerance) / 0.5;
         _hold = source.HoldMs;
+        RecordMoreCommand = new RelayCommand(() => record(this));
         RemoveCommand = new RelayCommand(() => remove(this));
     }
 
     public event Action? Changed;
 
+    public IRelayCommand RecordMoreCommand { get; }
     public IRelayCommand RemoveCommand { get; }
 
     public static IReadOnlyList<Choice<GestureAction>> Actions { get; } =
@@ -88,7 +90,8 @@ public sealed partial class GestureItemViewModel : ObservableObject
     ];
 
     public bool HasMotion => _source.Move is not null;
-    public string Kind => (_source.Hands == 2 ? "Две руки" : "Одна рука") + (HasMotion ? ", движение" : ", поза");
+    public string Kind => (_source.Hands == 2 ? "Две руки" : "Одна рука") + (HasMotion ? ", движение" : ", поза")
+        + $", повторов: {Math.Max(1, _source.Takes.Length)}" + (HasMotion && _source.Takes.Length == 0 ? ". Скорость не учитывается, пока не дозапишете жест" : "");
 
     public RecordedGesture Gesture => _source with
     {

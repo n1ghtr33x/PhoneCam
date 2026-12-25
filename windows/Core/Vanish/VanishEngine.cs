@@ -81,9 +81,9 @@ public sealed record Transition(VanishEffect Effect, int DurationMs, IReadOnlyDi
 /// <param name="Pose">Что сейчас показывают руки.</param>
 /// <param name="Progress">Как продвигается жест: щелчок, удержание, совпадение.</param>
 /// <param name="Countdown">Секунды до запоминания фона или null.</param>
-/// <param name="RecordIn">Секунды до записи жеста или null; 0 — идёт запись.</param>
+/// <param name="Record">Что сейчас делать при записи жеста или null.</param>
 public sealed record VanishStatus(bool Ready, bool Hidden, double Coverage, string Pose, string Progress, int? Countdown,
-    int? RecordIn, string Device, double MatteMs);
+    string? Record, string Device, double MatteMs);
 
 /// <summary>
 /// Стоит между декодером и обработкой картинки. Пока человек виден, кадры проходят нетронутыми, а фоновый
@@ -92,7 +92,7 @@ public sealed record VanishStatus(bool Ready, bool Hidden, double Coverage, stri
 public sealed unsafe class VanishEngine : IDisposable
 {
     private const int MaxSide = 1920;
-    private const double RecordDelayMs = 3000, RecordMs = 1500, FaceIntervalMs = 100;
+    private const double RecordDelayMs = 3000, RecordMs = 1800, RecordPauseMs = 1700, FaceIntervalMs = 100;
     /// <summary>Фон учится непрерывно, но видеокарту не стоит занимать на каждом кадре.</summary>
     private static readonly TimeSpan LearnInterval = TimeSpan.FromMilliseconds(60);
     /// <summary>Первые маски пропускаются: сеть и экспозиция камеры ещё устанавливаются.</summary>
@@ -115,8 +115,12 @@ public sealed unsafe class VanishEngine : IDisposable
     private FaceBox? _face;
     private double _backgroundTime, _lastFace = -1e9;
     private readonly object _recordLock = new();
-    private double? _recordStart;
+    private GestureSession? _record;
+    private double _recordStart;
+    private string _recordNote = "";
     private List<GestureFrame> _recorded = [];
+    /// <summary>Повторы немного разные, чтобы жест узнавался не только в одном темпе.</summary>
+    private static readonly string[] TakeHints = ["", "ещё раз так же", "чуть быстрее", "чуть медленнее", "как в жизни"];
     private volatile VanishOptions _options = new();
     private volatile bool _stop, _ready, _hidden, _workerBusy, _failed;
     private float _progress;
@@ -147,8 +151,8 @@ public sealed unsafe class VanishEngine : IDisposable
     // События приходят на фоновых потоках.
     public event Action<VanishStatus>? StatusChanged;
     public event Action<string>? Error;
-    /// <summary>Запись жеста закончена; null — руку не увидели.</summary>
-    public event Action<RecordedGesture?>? Recorded;
+    /// <summary>Запись жеста закончена: повторы или null и причина, почему не вышло.</summary>
+    public event Action<IReadOnlyList<GestureTake>?, string>? Recorded;
     /// <summary>Кисти в очередном кадре; пустой список — рук нет.</summary>
     public event Action<IReadOnlyList<Hand>>? HandsTracked;
 
@@ -267,16 +271,23 @@ public sealed unsafe class VanishEngine : IDisposable
         if (_options.Enabled && _ready) _gestures.Listen(samples, rate, NowMs - ageMs);
     }
 
-    /// <summary>Через 3 секунды записывает полторы секунды рук и строит по ним жест.</summary>
-    public void RecordGesture()
+    /// <summary>Через 3 секунды начинает записывать повторы жеста; existing — жест, который дозаписывают.</summary>
+    public void RecordGesture(RecordedGesture? existing = null)
     {
         if (!_options.Enabled || !_ready) return;
         lock (_recordLock)
         {
-            if (_recordStart is not null) return;
+            if (_record is not null) return;
+            _record = new GestureSession(existing);
             _recordStart = NowMs + RecordDelayMs;
+            _recordNote = "Приготовьтесь";
             _recorded = [];
         }
+    }
+
+    public void CancelRecording()
+    {
+        lock (_recordLock) _record = null;
     }
 
     /// <summary>Вызывается на потоке видео. Результат действует до следующего вызова.</summary>
@@ -426,8 +437,8 @@ public sealed unsafe class VanishEngine : IDisposable
 
     private void WatchHands(in NativeFrame frame, VanishOptions options)
     {
-        double? record;
-        lock (_recordLock) record = _recordStart;
+        GestureSession? record;
+        lock (_recordLock) record = _record;
         double time = _backgroundTime;
         var hands = _hands!.Track(frame);
         _handPoints = hands.SelectMany(h => h.Points).SelectMany(p => new[] { p.X, p.Y }).ToArray();
@@ -437,21 +448,32 @@ public sealed unsafe class VanishEngine : IDisposable
             _lastFace = time;
             _face = finder.Find(frame);
         }
-        if (record is not { } start)
+        if (record is null)
         {
             if (_gestures.Update(hands, _face, time, _hidden)) Toggle();
             return;
         }
         // Во время записи жесты не срабатывают.
-        if (time < start) return;
-        if (time < start + RecordMs)
+        lock (_recordLock)
         {
+            if (_record != record || time < _recordStart) return;
             _recorded.Add(new GestureFrame(hands, time, _face));
-            return;
+            // Первый кадр повтора: «показывайте» должно появиться сразу.
+            if (_recorded.Count == 1) _lastStatus = default;
+            if (time < _recordStart + RecordMs) return;
+            string? problem = record.Add(_recorded);
+            _recorded = [];
+            if (record.Done || record.Failed)
+            {
+                _record = null;
+                Recorded?.Invoke(record.Done ? record.Takes : null, problem ?? "");
+            }
+            else
+            {
+                _recordStart = time + RecordPauseMs;
+                _recordNote = problem is null ? $"Повтор {record.Takes.Count} записан. Верните руку, дальше {TakeHints[record.Takes.Count]}" : problem + " Повторим";
+            }
         }
-        var gesture = GestureRecorder.Build(_recorded);
-        lock (_recordLock) _recordStart = null;
-        Recorded?.Invoke(gesture);
         ReportStatus(force: true);
     }
 
@@ -462,11 +484,17 @@ public sealed unsafe class VanishEngine : IDisposable
         _lastStatus = now;
         long remember = Interlocked.Read(ref _rememberAt);
         int? countdown = remember == 0 ? null : Math.Max(0, (int)Math.Ceiling((TimeSpan.FromTicks(remember) - now).TotalSeconds));
-        double? record;
-        lock (_recordLock) record = _recordStart;
-        int? recordIn = record is { } start ? Math.Max(0, (int)Math.Ceiling((start - now.TotalMilliseconds) / 1000)) : null;
+        string? record = null;
+        lock (_recordLock)
+        {
+            if (_record is { } session)
+            {
+                int wait = (int)Math.Ceiling((_recordStart - now.TotalMilliseconds) / 1000);
+                record = wait > 0 ? $"{_recordNote}: {wait}" : $"Повтор {session.Takes.Count + 1} из {GestureSession.Total}: показывайте!";
+            }
+        }
         var (pose, progress) = _options.Mode == GestureMode.Off ? ("", "") : _gestures.Describe();
-        StatusChanged?.Invoke(new VanishStatus(_ready, _hidden, Math.Max(0, _coverage), pose, progress, countdown, recordIn,
+        StatusChanged?.Invoke(new VanishStatus(_ready, _hidden, Math.Max(0, _coverage), pose, progress, countdown, record,
             _matting?.Device ?? "", _matteMs));
     }
 

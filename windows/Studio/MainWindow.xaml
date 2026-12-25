@@ -304,9 +304,21 @@
 
                             <StackPanel Visibility="{Binding IsCustom, Converter={StaticResource BoolToVisibility}}">
                                 <StackPanel Orientation="Horizontal" Margin="0,8,0,0" IsEnabled="{Binding IsReady}">
-                                    <ui:Button Content="Записать жест" Command="{Binding RecordGestureCommand}" IsEnabled="{Binding IsRecording, Converter={x:Static local:InverseBoolConverter.Instance}}" />
+                                    <ui:Button Command="{Binding RecordGestureCommand}">
+                                        <ui:Button.Style>
+                                            <Style TargetType="ui:Button" BasedOn="{StaticResource {x:Type ui:Button}}">
+                                                <Setter Property="Content" Value="Записать жест" />
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding IsRecording}" Value="True">
+                                                        <Setter Property="Content" Value="Остановить запись" />
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </ui:Button.Style>
+                                    </ui:Button>
                                 </StackPanel>
-                                <TextBlock Style="{StaticResource Hint}" Text="{Binding RecordText}" />
+                                <TextBlock Style="{StaticResource Hint}" Text="Студия попросит показать жест 5 раз. После движения замрите на полсекунды, потом верните руку." />
+                                <TextBlock Style="{StaticResource Hint}" Foreground="{DynamicResource TextFillColorPrimaryBrush}" FontSize="16" AutomationProperties.LiveSetting="Polite" Text="{Binding RecordText}" />
                                 <ItemsControl ItemsSource="{Binding Gestures}" Focusable="False">
                                     <ItemsControl.ItemTemplate>
                                         <DataTemplate>
@@ -316,7 +328,23 @@
                                                         <ui:Button DockPanel.Dock="Right" Icon="{ui:SymbolIcon Delete24}" Command="{Binding RemoveCommand}" Margin="6,0,0,0" ToolTip="Удалить" AutomationProperties.Name="Удалить жест" />
                                                         <ui:TextBox Text="{Binding Name, UpdateSourceTrigger=PropertyChanged}" MaxLength="40" AutomationProperties.Name="Название жеста" />
                                                     </DockPanel>
-                                                    <TextBlock Style="{StaticResource Hint}" Margin="0,6,0,6" Text="{Binding Kind}" />
+                                                    <DockPanel Margin="0,8,0,8">
+                                                        <ui:Button DockPanel.Dock="Right" Content="Дозаписать" Command="{Binding RecordMoreCommand}" Margin="8,0,0,0" ToolTip="Ещё 5 повторов, если жест узнаётся не всегда">
+                                                            <ui:Button.Style>
+                                                                <Style TargetType="ui:Button" BasedOn="{StaticResource {x:Type ui:Button}}">
+                                                                    <Style.Triggers>
+                                                                        <DataTrigger Binding="{Binding DataContext.IsRecording, RelativeSource={RelativeSource AncestorType=ItemsControl}}" Value="True">
+                                                                            <Setter Property="IsEnabled" Value="False" />
+                                                                        </DataTrigger>
+                                                                        <DataTrigger Binding="{Binding DataContext.IsReady, RelativeSource={RelativeSource AncestorType=ItemsControl}}" Value="False">
+                                                                            <Setter Property="IsEnabled" Value="False" />
+                                                                        </DataTrigger>
+                                                                    </Style.Triggers>
+                                                                </Style>
+                                                            </ui:Button.Style>
+                                                        </ui:Button>
+                                                        <TextBlock Style="{StaticResource Hint}" Margin="0" VerticalAlignment="Center" Text="{Binding Kind}" />
+                                                    </DockPanel>
                                                     <ComboBox ItemsSource="{x:Static vm:GestureItemViewModel.Actions}" DisplayMemberPath="Title" SelectedValuePath="Value" SelectedValue="{Binding Action}" AutomationProperties.Name="Что делает жест" />
                                                     <local:LabeledSlider Label="Строгость позы" Format="{}{0:P0}" Minimum="0" Maximum="1" Step="0.02" Value="{Binding Strictness}" />
                                                     <local:LabeledSlider Label="Точность движения" Format="{}{0:P0}" Minimum="0" Maximum="1" Step="0.02" Value="{Binding MotionAccuracy}" Visibility="{Binding HasMotion, Converter={StaticResource BoolToVisibility}}" />

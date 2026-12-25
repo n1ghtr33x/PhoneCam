@@ -17,7 +17,7 @@ public sealed class GestureController
     private GestureMode _mode;
     private GestureTuning _tuning = new();
     private IReadOnlyList<RecordedGesture> _gestures = [];
-    private List<(RecordedGesture Gesture, Func<IReadOnlyList<Hand>, FaceBox?, double, bool> Update)> _custom = [];
+    private List<(RecordedGesture Gesture, MoveTracker? Move, Func<IReadOnlyList<Hand>, FaceBox?, double, bool> Update)> _custom = [];
     private int _oneHits, _twoHits;
     private double _oneAt = -1e9, _twoAt = -1e9, _movedAt = -1e9, _firedAt = -1e9, _noteUntil;
     private double? _soundAt;
@@ -57,10 +57,10 @@ public sealed class GestureController
                 if (g.Move is not null)
                 {
                     var move = new MoveTracker(g);
-                    return (g, (Func<IReadOnlyList<Hand>, FaceBox?, double, bool>)move.Update);
+                    return (g, (MoveTracker?)move, (Func<IReadOnlyList<Hand>, FaceBox?, double, bool>)move.Update);
                 }
                 var hold = new HoldTracker((h, all, _) => g.Score(g.Hands == 2 ? all : [h]) >= 0.5, () => new HoldOptions(g.HoldMs, CooldownMs: 1500));
-                return (g, hold.Update);
+                return (g, (MoveTracker?)null, hold.Update);
             }).ToList();
         }
     }
@@ -89,14 +89,14 @@ public sealed class GestureController
         bool result = false;
         double best = 0;
         string name = "";
-        foreach (var (gesture, update) in _custom)
+        foreach (var (gesture, move, update) in _custom)
         {
             bool fired = update(hands, face, now);
-            double score = gesture.Score(hands);
+            double score = move?.Match ?? gesture.Score(hands);
             if (score > best) (best, name) = (score, gesture.Name);
             result |= fired && (gesture.Action == GestureAction.Both || gesture.Action == GestureAction.Vanish == !hidden);
         }
-        _progress = best >= 0.5 ? $"{name}: {best:P0}" : "";
+        _progress = best >= 0.25 ? $"{name}: {best:P0}" : "";
         return result;
     }
 

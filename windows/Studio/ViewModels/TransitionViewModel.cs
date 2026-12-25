@@ -15,7 +15,7 @@ public sealed partial class TransitionViewModel : ObservableObject
     [ObservableProperty, NotifyPropertyChangedFor(nameof(Summary))] private VanishEffect _effect;
     [ObservableProperty, NotifyPropertyChangedFor(nameof(Start), nameof(DurationMs), nameof(SkippedMs), nameof(StartText))] private double _seconds;
     [ObservableProperty] private IReadOnlyList<EffectParameterViewModel> _parameters = [];
-    [ObservableProperty, NotifyPropertyChangedFor(nameof(IsOwnSound))] private string? _sound;
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(IsOwnSound), nameof(Summary))] private string? _sound;
     [ObservableProperty] private bool _reversed;
     [ObservableProperty, NotifyPropertyChangedFor(nameof(SkippedMs), nameof(StartText))] private bool _fullSound;
     /// <summary>Сдвиг от самого громкого места звука, мс; см. Transition.Offset.</summary>
@@ -40,7 +40,9 @@ public sealed partial class TransitionViewModel : ObservableObject
     public Transition Transition => new(Effect, (int)Math.Round(DurationMs), new Dictionary<VanishEffect, double[]>(_values), Sound ?? "", Reversed,
         (int)Math.Round(Offset), FullSound);
 
-    public string Summary => VanishViewModel.Effects.First(e => e.Value == Effect).Title;
+    /// <summary>У исчезновения и появления свои звуки, поэтому звук виден и в свёрнутом разделе.</summary>
+    public string Summary => VanishViewModel.Effects.First(e => e.Value == Effect).Title
+        + (string.IsNullOrEmpty(Sound) ? ", без звука" : $", звук «{Owner.SoundChoices.FirstOrDefault(c => c.Value == Sound)?.Title}»");
     public double DurationMs => Seconds * 1000;
     public bool HasShape => Shape is not null;
     public bool IsOwnSound => VanishViewModel.IsOwnSound(Sound);

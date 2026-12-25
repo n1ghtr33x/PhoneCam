@@ -194,6 +194,9 @@ public sealed record HandShape(float[] Points, float Angle)
 /// <summary>Путь ладони записанного жеста. Unit — высота лица при записи; From и To — начало и конец относительно лица.</summary>
 public sealed record GestureMove(float[][] Path, float Extent, double DurationMs, float? Unit, float[]? From, float[]? To);
 
+/// <summary>Один повтор жеста при записи.</summary>
+public sealed record GestureTake(HandShape[] Shapes, GestureMove? Move);
+
 /// <summary>Свой жест: форма одной или двух рук и, если рука двигалась, её путь.</summary>
 public sealed record RecordedGesture
 {
@@ -201,6 +204,8 @@ public sealed record RecordedGesture
     public string Name { get; init; } = "Мой жест";
     public HandShape[] Shapes { get; init; } = [];
     public GestureMove? Move { get; init; }
+    /// <summary>Повторы: жест сравнивается с каждым. Пусто у старых записей, у них скорость не учитывается.</summary>
+    public GestureTake[] Takes { get; init; } = [];
     public GestureAction Action { get; init; }
     /// <summary>Допуск формы в длинах ладони: меньше — строже.</summary>
     public double Tolerance { get; init; } = 0.4;
@@ -224,11 +229,38 @@ public sealed record RecordedGesture
             double d = s.DistanceTo(t) / Tolerance + Math.Max(0, tilt - Turn / 2) / Turn;
             return Math.Max(0, 1 - d / 2);
         }
-        if (Shapes.Length == 1) return shapes.Select(s => One(s, Shapes[0])).DefaultIfEmpty(0).Max();
-        if (Shapes.Length != 2 || shapes.Length < 2) return 0;
-        return Math.Max(Math.Min(One(shapes[0], Shapes[0]), One(shapes[1], Shapes[1])),
-            Math.Min(One(shapes[0], Shapes[1]), One(shapes[1], Shapes[0])));
+        double Best(HandShape[] wanted)
+        {
+            if (wanted.Length == 1) return shapes.Select(s => One(s, wanted[0])).DefaultIfEmpty(0).Max();
+            if (wanted.Length != 2 || shapes.Length < 2) return 0;
+            return Math.Max(Math.Min(One(shapes[0], wanted[0]), One(shapes[1], wanted[1])),
+                Math.Min(One(shapes[0], wanted[1]), One(shapes[1], wanted[0])));
+        }
+        return Takes.Length == 0 ? Best(Shapes) : Takes.Max(t => Best(t.Shapes));
     }
+
+    /// <summary>Добавляет повторы. Допуски берутся из разброса первых повторов, дальше ими управляет пользователь.</summary>
+    public RecordedGesture WithTakes(IReadOnlyList<GestureTake> added)
+    {
+        GestureTake[] old = Takes.Length > 0 || Shapes.Length == 0 ? Takes : [new(Shapes, Move)];
+        var result = this with
+        {
+            Takes = old.Concat(added).TakeLast(MaxTakes).ToArray(),
+            Shapes = Shapes.Length > 0 ? Shapes : added[0].Shapes, Move = Move ?? added[0].Move,
+        };
+        if (Takes.Length > 0) return result;
+        // Насколько самый непохожий повтор далёк от ближайшего к нему.
+        double Spread(Func<GestureTake, GestureTake, double> distance) => added.Count < 2 ? 0
+            : added.Max(a => added.Where(b => b != a).Min(b => distance(a, b)));
+        return result with
+        {
+            Tolerance = Math.Clamp(2 * Spread(GestureSession.PoseDistance), 0.3, 0.55),
+            MoveTolerance = Math.Clamp(1.5 * Spread(GestureSession.MoveDistance), 0.25, 0.33),
+        };
+    }
+
+    // ponytail: старые повторы вытесняются по кругу; выбирать самые непохожие, если 20 окажется мало.
+    private const int MaxTakes = 20;
 }
 
 public readonly record struct GestureFrame(IReadOnlyList<Hand> Hands, double Time, FaceBox? Face = null);
@@ -241,6 +273,9 @@ internal static class Motion
     private const int Samples = 24;
     /// <summary>Рука должна пройти столько (в высотах кадра), чтобы запись считалась движением.</summary>
     private const float MinExtent = 0.15f;
+    private const double MinMoveMs = 300;
+    /// <summary>Короче — это разворот руки при взмахе туда и обратно, а не конец жеста.</summary>
+    private const double PauseMs = 450;
 
     public static PathPoint At(IReadOnlyList<Hand> hands, double time, FaceBox? face, bool ok = false) => new(
         hands.Average(h => (h.Points[0].X + h.Points[9].X) / 2 * h.Aspect),
@@ -275,6 +310,31 @@ internal static class Motion
     public static float Extent(float[][] p) =>
         Math.Max(p.Max(v => v[0]) - p.Min(v => v[0]), p.Max(v => v[1]) - p.Min(v => v[1]));
 
+    /// <summary>
+    /// Насколько движение отличается от повтора: место, направление и скорость в каждой точке, в долях размера жеста.
+    /// Вдвое медленнее — примерно 0,5, в обратную сторону — около 2.
+    /// </summary>
+    public static double Distance(float[][] points, double durationMs, GestureMove take)
+    {
+        var wanted = Velocities(take.Path, take.DurationMs);
+        float scale = take.Extent / Math.Max(1e-6f, MathF.Sqrt(wanted.Average(v => v.LengthSquared())));
+        return Dtw(points, take.Path, Scale(Velocities(points, durationMs), scale), Scale(wanted, scale)) / take.Extent;
+    }
+
+    /// <summary>Сравнение для старых записей: место и направление без скорости.</summary>
+    public static double DistanceAnySpeed(float[][] points, GestureMove move) => Dtw(points, move.Path,
+        Scale(Headings(points), move.Extent * 0.25f), Scale(Headings(move.Path), move.Extent * 0.25f)) / move.Extent;
+
+    private static Vector2[] Scale(Vector2[] v, float k) => v.Select(x => x * k).ToArray();
+
+    /// <summary>Скорость в единицах пути за секунду; по соседям через одного, чтобы дрожание точек не мешало.</summary>
+    private static Vector2[] Velocities(float[][] p, double durationMs) => p.Select((_, i) =>
+    {
+        int a = Math.Max(0, i - 2), b = Math.Min(p.Length - 1, i + 2);
+        float seconds = (float)(durationMs / 1000 * (b - a) / (p.Length - 1));
+        return new Vector2(p[b][0] - p[a][0], p[b][1] - p[a][1]) / seconds;
+    }).ToArray();
+
     private static Vector2[] Headings(float[][] p) => p.Select((_, i) =>
     {
         var a = p[Math.Max(0, i - 1)];
@@ -285,18 +345,17 @@ internal static class Motion
 
     /// <summary>
     /// Динамическая трансформация времени: среднее расстояние между путями, даже если местами рука шла быстрее.
-    /// Направление движения тоже учитывается, поэтому «туда и обратно» не равно «туда».
+    /// Направление или скорость в каждой точке тоже учитываются, поэтому «туда и обратно» не равно «туда».
     /// </summary>
-    public static double Dtw(float[][] a, float[][] b, float headingWeight)
+    private static double Dtw(float[][] a, float[][] b, Vector2[] ha, Vector2[] hb)
     {
         int n = a.Length, m = b.Length;
         var cost = new double[n, m];
         var length = new int[n, m];
-        Vector2[] ha = Headings(a), hb = Headings(b);
         for (int i = 0; i < n; i++)
             for (int j = 0; j < m; j++)
             {
-                var turn = (ha[i] - hb[j]) * headingWeight;
+                var turn = ha[i] - hb[j];
                 double dx = a[i][0] - b[j][0], dy = a[i][1] - b[j][1];
                 double d = Math.Sqrt(dx * dx + dy * dy + turn.LengthSquared());
                 if (i == 0 && j == 0)
@@ -331,10 +390,24 @@ internal static class Motion
         var path = raw.Select((p, i) => p with { X = Median(i, q => q.X), Y = Median(i, q => q.Y) }).ToArray();
         float extent = Extent(path.Select(p => new[] { p.X, p.Y }).ToArray());
         if (extent < MinExtent) return null; // рука стояла: это поза
-        bool Still(PathPoint p, PathPoint q) => Vector2.Distance(new(p.X, p.Y), new(q.X, q.Y)) < extent * 0.03f;
+        // Сравниваем с местом, где рука стояла, а не с соседним кадром: иначе дрожание сходит за движение.
+        bool Still(PathPoint p, PathPoint q) => Vector2.Distance(new(p.X, p.Y), new(q.X, q.Y)) < extent * 0.1f;
         int first = 0, last = path.Length - 1;
-        while (first < last - 3 && Still(path[first], path[first + 1])) first++;
-        while (last > first + 3 && Still(path[last - 1], path[last])) last--;
+        // Короче MinMoveMs не обрезаем: иначе у быстрого взмаха останется слишком мало кадров.
+        bool Long(int from, int to) => to - from >= 3 && path[to].Time - path[from].Time >= MinMoveMs;
+        while (Long(first + 1, last) && Still(path[0], path[first + 1])) first++;
+        // Рука замерла после движения — жест закончен, обратный путь в него не входит.
+        for (int i = first + 1; i < last; i++)
+        {
+            int still = i;
+            while (still < last && Still(path[i], path[still + 1])) still++;
+            if (path[still].Time - path[i].Time < PauseMs || !Long(first, i)) continue;
+            if (Extent(path[first..(i + 1)].Select(p => new[] { p.X, p.Y }).ToArray()) < extent * 0.5f) continue;
+            last = i;
+            break;
+        }
+        var end = path[last];
+        while (Long(first, last - 1) && Still(end, path[last - 1])) last--;
         path = path[first..(last + 1)];
 
         var faces = path.Where(p => p.Face is not null).Select(p => p.Face!.Height).Order().ToArray();
@@ -343,7 +416,7 @@ internal static class Motion
         var startFace = path.FirstOrDefault(p => p.Face is not null).Face;
         var endFace = path.LastOrDefault(p => p.Face is not null).Face;
         bool placed = unit is not null && startFace is not null && endFace is not null;
-        return new GestureMove(points, Extent(points), Math.Max(300, path[^1].Time - path[0].Time), unit,
+        return new GestureMove(points, Extent(points), Math.Max(1, path[^1].Time - path[0].Time), unit,
             placed ? ByFace(path[0], startFace!, aspect) : null, placed ? ByFace(path[^1], endFace!, aspect) : null);
     }
 }
@@ -351,10 +424,10 @@ internal static class Motion
 public static class GestureRecorder
 {
     /// <summary>
-    /// Строит жест по кадрам записи: берутся кадры с самым частым числом рук и медиана каждой точки, поэтому
+    /// Строит повтор по кадрам записи: берутся кадры с самым частым числом рук и медиана каждой точки, поэтому
     /// неудачный кадр не портит шаблон. null — руки не было видно.
     /// </summary>
-    public static RecordedGesture? Build(IReadOnlyList<GestureFrame> frames)
+    public static GestureTake? Take(IReadOnlyList<GestureFrame> frames)
     {
         var seen = frames.Where(f => f.Hands.Count > 0).ToList();
         if (seen.Count == 0) return null;
@@ -367,32 +440,80 @@ public static class GestureRecorder
             var sorted = values.Order().ToArray();
             return sorted[sorted.Length / 2];
         }
-        return new RecordedGesture
-        {
-            Shapes = Enumerable.Range(0, hands).Select(k => new HandShape(
-                Enumerable.Range(0, 40).Select(i => Median(shapes.Select(s => s[k].Points[i]))).ToArray(),
-                Median(shapes.Select(s => s[k].Angle)))).ToArray(),
-            Move = Motion.Record(kept),
-        };
+        return new GestureTake(Enumerable.Range(0, hands).Select(k => new HandShape(
+            Enumerable.Range(0, 40).Select(i => Median(shapes.Select(s => s[k].Points[i]))).ToArray(),
+            Median(shapes.Select(s => s[k].Angle)))).ToArray(), Motion.Record(kept));
     }
 }
 
+/// <summary>Запись жеста из нескольких повторов.</summary>
+/// <param name="existing">Жест, который дозаписывают: руки и вид движения должны совпасть.</param>
+public sealed class GestureSession(RecordedGesture? existing = null)
+{
+    public const int Total = 5;
+    /// <summary>Столько неудачных повторов подряд прекращают запись: обычно это значит, что неудачным был первый.</summary>
+    private const int MaxFailures = 3;
+    /// <summary>В скольких кадрах повтора должна быть видна рука.</summary>
+    private const int MinFrames = 5;
+    /// <summary>Повтор, который отличается сильнее, — это уже другой жест.</summary>
+    private const double MaxDistance = 0.8;
+    private readonly List<GestureTake> _takes = [];
+    private int _failures;
+
+    public IReadOnlyList<GestureTake> Takes => _takes;
+    public bool Done => _takes.Count == Total;
+    public bool Failed => _failures == MaxFailures;
+
+    /// <summary>Добавляет повтор; возвращает, что не так, или null.</summary>
+    public string? Add(IReadOnlyList<GestureFrame> frames)
+    {
+        var take = frames.Count(f => f.Hands.Count > 0) < MinFrames ? null : GestureRecorder.Take(frames);
+        string? problem = Problem(take);
+        _failures = problem is null ? 0 : _failures + 1;
+        if (problem is null) _takes.Add(take!);
+        return problem;
+    }
+
+    private string? Problem(GestureTake? take)
+    {
+        if (take is null) return "Руку не видно. Кисть должна быть в кадре целиком.";
+        var (shapes, move) = existing is not null ? (existing.Shapes, existing.Move)
+            : _takes.Count > 0 ? (_takes[0].Shapes, _takes[0].Move) : (take.Shapes, take.Move);
+        if (shapes.Length != take.Shapes.Length) return shapes.Length == 2 ? "Нужны обе руки." : "Нужна одна рука, вторую уберите из кадра.";
+        if (move is not null && take.Move is null) return "Рука почти не двигалась.";
+        if (move is null && take.Move is not null) return "Рука двигалась, а в этом жесте её нужно держать на месте.";
+        if (_takes.Count > 0 && _takes.Min(t => Math.Max(PoseDistance(take, t), MoveDistance(take, t))) > MaxDistance)
+            return "Этот повтор не похож на прошлые.";
+        return null;
+    }
+
+    internal static double PoseDistance(GestureTake a, GestureTake b) => a.Shapes.Zip(b.Shapes, (x, y) => (double)x.DistanceTo(y)).Max();
+
+    internal static double MoveDistance(GestureTake a, GestureTake b) =>
+        a.Move is { } x && b.Move is { } y ? Motion.Distance(x.Path, x.DurationMs, y) : 0;
+}
+
 /// <summary>
-/// Жест с движением: последние 0,6…1,6 записанного времени пути ладони сравниваются с записанным путём через DTW
-/// в масштабе лица. Поза должна ясно показаться хотя бы раз, начало и конец — быть у прежнего места относительно лица.
+/// Жест с движением: последняя часть пути ладони сравнивается с каждым повтором через DTW в масштабе лица:
+/// место, направление и скорость. У старых записей без повторов скорость не учитывается. Поза должна ясно показаться хотя бы раз, начало и конец — быть у прежнего места относительно лица.
 /// </summary>
 public sealed class MoveTracker(RecordedGesture gesture, double cooldownMs = 1500)
 {
     private const double AnyZone = 3;
     private static readonly double[] Spans = [0.6, 0.75, 0.9, 1.1, 1.3, 1.6];
-    private readonly GestureMove _move = gesture.Move ?? throw new ArgumentException("Жест записан без движения");
+    private readonly GestureMove[] _moves = gesture.Takes.Length > 0 ? gesture.Takes.Select(t => t.Move).OfType<GestureMove>().ToArray()
+        : [gesture.Move ?? throw new ArgumentException("Жест записан без движения")];
     private readonly List<PathPoint> _path = [];
-    private double _until = -1e9;
+    private double _until = -1e9, _matchUntil = -1e9;
+
+    /// <summary>Лучшее сходство движения за последние секунды: 0 — не похоже, срабатывает от 0,5.</summary>
+    public double Match { get; private set; }
 
     public void Reset() => _path.Clear();
 
     public bool Update(IReadOnlyList<Hand> hands, FaceBox? face, double now)
     {
+        if (now > _matchUntil) Match = 0;
         var used = hands;
         if (gesture.Hands == 1 && hands.Count > 1)
         {
@@ -408,25 +529,29 @@ public sealed class MoveTracker(RecordedGesture gesture, double cooldownMs = 150
         }
         float aspect = used[0].Aspect;
         _path.Add(Motion.At(used, now, face, gesture.Score(used) >= 0.5));
-        _path.RemoveAll(p => p.Time < now - 2 * _move.DurationMs);
+        _path.RemoveAll(p => p.Time < now - 2 * _moves.Max(m => m.DurationMs));
 
-        float unit = _move.Unit is { } recorded ? face?.Height ?? recorded : 1;
+        bool speed = gesture.Takes.Length > 0;
         double best = double.PositiveInfinity;
         List<PathPoint>? hit = null;
+        var nearest = _moves[0];
+        foreach (var move in _moves)
         foreach (double span in Spans)
         {
-            double start = now - span * _move.DurationMs;
+            double start = now - span * move.DurationMs;
             if (_path[0].Time > start + 80) continue; // пути ещё не хватает
             var window = _path.Where(p => p.Time >= start).ToList();
             // В движении рука поворачивается и смазывается, поэтому решает путь, а не поза на каждом кадре.
             if (window.Count < 5 || !window.Any(p => p.PoseOk)) continue;
-            var points = Motion.Centred(Motion.Resample(window), unit);
-            if (Motion.Extent(points) < _move.Extent * 0.5f) continue;
-            double distance = Motion.Dtw(points, _move.Path, _move.Extent * 0.25f) / _move.Extent;
-            if (distance < best) (best, hit) = (distance, window);
+            var points = Motion.Centred(Motion.Resample(window), move.Unit is { } recorded ? face?.Height ?? recorded : 1);
+            if (Motion.Extent(points) < move.Extent * 0.5f) continue;
+            double distance = speed ? Motion.Distance(points, window[^1].Time - window[0].Time, move) : Motion.DistanceAnySpeed(points, move);
+            if (distance < best) (best, hit, nearest) = (distance, window, move);
         }
+        double match = Math.Max(0, 1 - best / gesture.MoveTolerance / 2);
+        if (match > Match) (Match, _matchUntil) = (match, now + 2000);
         if (hit is null || best > gesture.MoveTolerance) return false;
-        if (_move.From is { } from && _move.To is { } to && gesture.Zone < AnyZone)
+        if (nearest.From is { } from && nearest.To is { } to && gesture.Zone < AnyZone)
         {
             bool Far(PathPoint p, float[] wanted)
             {
