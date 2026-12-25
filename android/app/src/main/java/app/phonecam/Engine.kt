@@ -28,6 +28,7 @@ import app.phonecam.camera.AudioCapture
 import app.phonecam.camera.CameraController
 import app.phonecam.camera.CameraLens
 import app.phonecam.camera.GlRenderer
+import app.phonecam.camera.Tuning
 import app.phonecam.camera.VideoEncoder
 import app.phonecam.net.ClientSummary
 import app.phonecam.net.MdnsResponder
@@ -35,9 +36,11 @@ import app.phonecam.net.PendingClient
 import app.phonecam.net.StreamServer
 import app.phonecam.protocol.CameraSettings
 import app.phonecam.protocol.DeviceInfo
+import app.phonecam.protocol.Lens
 import app.phonecam.protocol.LensCapability
 import app.phonecam.protocol.PhoneStatus
 import app.phonecam.protocol.Protocol
+import app.phonecam.protocol.Resolution
 import app.phonecam.protocol.Stabilization
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -59,7 +62,8 @@ data class UiState(
     val cameraGranted: Boolean = false,
     /** Нужно спросить разрешение на микрофон. */
     val askMicrophone: Boolean = false,
-    val lowLatency: Boolean = false,
+    val tuning: Tuning = Tuning(),
+    val highSpeedFailed: Boolean = false,
 ) {
     val lens: LensCapability? get() = lenses.firstOrNull { it.lens == settings.lens }
 }
@@ -78,6 +82,7 @@ class Engine private constructor(private val context: Context) : StreamServer.Li
     private var renderer: GlRenderer? = null
     private var camera: CameraController? = null
     private var openLens: CameraLens? = null
+    private var openResolution = Resolution.HD1080
     private var encoder: VideoEncoder? = null
     private var encoderView: Pair<Int, Boolean>? = null
     private var audio: AudioCapture? = null
@@ -101,7 +106,9 @@ class Engine private constructor(private val context: Context) : StreamServer.Li
                 null
             }
         } ?: CameraSettings()
-        mutableState.update { it.copy(settings = saved.copy(dimScreen = false, torch = 0.0), lowLatency = preferences.getBoolean("lowLatency", false)) }
+        // Скоростной режим не сохраняется: если с ним что-то не так, поможет перезапуск приложения.
+        val tuning = Tuning(preferences.getBoolean("lowLatency", false), preferences.getBoolean("noProcessing", false))
+        mutableState.update { it.copy(settings = saved.copy(dimScreen = false, torch = 0.0), tuning = tuning) }
         observeBattery()
         observeNetwork()
         if (Build.VERSION.SDK_INT >= 29) {
@@ -209,18 +216,24 @@ class Engine private constructor(private val context: Context) : StreamServer.Li
         refresh()
     }
 
-    /** Хранится только на телефоне: студия об этой настройке не знает. */
-    fun setLowLatency(value: Boolean) {
-        mutableState.update { it.copy(lowLatency = value) }
-        preferences.edit().putBoolean("lowLatency", value).apply()
+    /** Хранится только на телефоне: студия об этих настройках не знает. */
+    fun setTuning(value: Tuning) {
+        mutableState.update { it.copy(tuning = value, highSpeedFailed = false) }
+        preferences.edit().putBoolean("lowLatency", value.lowLatency).putBoolean("noProcessing", value.noProcessing).apply()
         refresh()
     }
+
+    fun canSkipProcessing(lens: Lens) = camera?.lenses?.firstOrNull { it.lens == lens }?.canSkipProcessing == true
+
+    fun canHighSpeed(lens: Lens) = camera?.lenses?.firstOrNull { it.lens == lens }?.highSpeedRange != null
 
     /** Сколько времени кадр проводит в телефоне. */
     fun timings(): String {
         val gl = renderer?.takeIf { openedFormat != null } ?: return "камера выключена"
-        val ready = encoder?.encodedMs?.takeIf { it > 0 } ?: return "камера %.0f мс".format(gl.cameraMs)
-        return "камера %.0f мс, сжатие %.0f мс".format(gl.cameraMs, ready - gl.cameraMs)
+        val (fastest, slowest) = gl.takeSpread()
+        val camera = "камера %.0f мс (%.0f–%.0f)".format(gl.cameraMs, fastest, slowest)
+        val ready = encoder?.encodedMs?.takeIf { it > 0 } ?: return camera
+        return "$camera, сжатие %.0f мс".format(ready - gl.cameraMs)
     }
 
     fun cameraModes(): String = try {
@@ -325,16 +338,20 @@ class Engine private constructor(private val context: Context) : StreamServer.Li
         val s = current.settings
         val lens = controller.lenses.firstOrNull { it.lens == s.lens } ?: return
         val gl = renderer ?: GlRenderer().also { renderer = it }
-        val format = listOf(lens, s.resolution.width, s.fps, current.lowLatency)
+        val fast = current.tuning.highSpeed && lens.highSpeedRange != null
+        val resolution = if (fast) Resolution.HD720 else s.resolution
+        val tuning = current.tuning.copy(highSpeed = fast)
+        val format = listOf(lens, resolution, s.fps, tuning)
         if (format == openedFormat) {
             controller.update(s)
             return
         }
         openedFormat = format
         openLens = lens
+        openResolution = resolution
         gl.timestampOffsetNs = CameraController.clockOffsetNs(lens.characteristics)
-        gl.configureInput(s.resolution.width, s.resolution.height, lens.isFront)
-        controller.open(lens, gl.input, s, current.lowLatency)
+        gl.configureInput(resolution.width, resolution.height, lens.isFront, if (fast) s.fps else 0)
+        controller.open(lens, gl.input, s, tuning)
         updatePreview()
         if (orientation.canDetectOrientation()) orientation.enable()
         server?.update(snapshot())
@@ -364,12 +381,12 @@ class Engine private constructor(private val context: Context) : StreamServer.Li
         val (w, h) = outputSize(lens, rotation)
         var active = encoder
         if (active == null || active.width != w || active.height != h || active.fps != s.fps || active.keyframeInterval != s.keyframeInterval ||
-            active.lowLatency != current.lowLatency) {
+            active.lowLatency != current.tuning.lowLatency) {
             gl.setEncoder(null, 0, 0, 0, false)
             active?.release()
             encoderView = null
             active = try {
-                VideoEncoder(w, h, s.fps, s.keyframeInterval, current.lowLatency, if (bitrate > 0) bitrate else s.bitrateKbps * 1000, this)
+                VideoEncoder(w, h, s.fps, s.keyframeInterval, current.tuning.lowLatency, if (bitrate > 0) bitrate else s.bitrateKbps * 1000, this)
             } catch (e: IllegalStateException) {
                 encoderFailed(e.message ?: "Кодер не запустился")
                 return
@@ -398,7 +415,7 @@ class Engine private constructor(private val context: Context) : StreamServer.Li
 
     /** Размер кадра при повороте телефона на [rotation]. */
     private fun outputSize(lens: CameraLens, rotation: Int): Pair<Int, Int> {
-        val r = current.settings.resolution
+        val r = openResolution
         val naturalPortrait = lens.sensorOrientation % 180 == 90
         val landscape = (rotation % 180 == 90) == naturalPortrait
         return if (landscape) r.width to r.height else r.height to r.width
@@ -437,6 +454,13 @@ class Engine private constructor(private val context: Context) : StreamServer.Li
 
     override fun onCameraState(state: String) {
         main.post { changeStatus { it.copy(camera = state) } }
+    }
+
+    override fun onHighSpeedFailed() {
+        main.post {
+            setTuning(current.tuning.copy(highSpeed = false))
+            mutableState.update { it.copy(highSpeedFailed = true) }
+        }
     }
 
     override fun onConfig(encoder: VideoEncoder, parameterSets: ByteArray) {

@@ -53,6 +53,16 @@ class GlRenderer {
     /** От съёмки до получения кадра приложением, мс, сглажено. */
     @Volatile var cameraMs = 0.0
         private set
+    @Volatile private var fastestMs = Double.MAX_VALUE
+    @Volatile private var slowestMs = 0.0
+    private var frameIntervalNs = 0L
+    private var drawnNs = 0L
+
+    /** Самый быстрый и самый медленный кадр с прошлого вызова: большой разброс значит, что камера отдаёт кадры пачками. */
+    fun takeSpread(): Pair<Double, Double> = (minOf(fastestMs, slowestMs) to slowestMs).also {
+        fastestMs = Double.MAX_VALUE
+        slowestMs = 0.0
+    }
 
     init {
         val ready = CountDownLatch(1)
@@ -69,8 +79,12 @@ class GlRenderer {
         failure?.let { throw it }
     }
 
-    fun configureInput(width: Int, height: Int, isFront: Boolean) = run {
+    /** [maxFps] — лишние кадры скоростной съёмки дальше не идут; 0 — идут все. */
+    fun configureInput(width: Int, height: Int, isFront: Boolean, maxFps: Int) = run {
         surfaceTexture.setDefaultBufferSize(width, height)
+        frameIntervalNs = if (maxFps > 0) 1_000_000_000L / maxFps else 0
+        drawnNs = 0
+        cameraMs = 0.0
         front = isFront
     }
 
@@ -187,7 +201,12 @@ class GlRenderer {
         EGL14.eglMakeCurrent(display, idle, idle, context)
         surfaceTexture.updateTexImage()
         surfaceTexture.getTransformMatrix(cameraMatrix)
-        cameraMs += ((SystemClock.elapsedRealtimeNanos() - surfaceTexture.timestamp - timestampOffsetNs) / 1e6 - cameraMs) * 0.1
+        val age = (SystemClock.elapsedRealtimeNanos() - surfaceTexture.timestamp - timestampOffsetNs) / 1e6
+        fastestMs = minOf(fastestMs, age)
+        slowestMs = maxOf(slowestMs, age)
+        if (!isDue(surfaceTexture.timestamp, drawnNs, frameIntervalNs)) return
+        drawnNs = surfaceTexture.timestamp
+        cameraMs += (age - cameraMs) * if (cameraMs == 0.0) 1.0 else 0.1
         encoder?.let {
             if (!draw(it, surfaceTexture.timestamp + timestampOffsetNs)) encoder = null
         }
@@ -230,6 +249,9 @@ class GlRenderer {
             uniform samplerExternalOES sTexture;
             varying vec2 vTexture;
             void main() { gl_FragColor = texture2D(sTexture, vTexture); }"""
+
+        /** Пора ли рисовать кадр. Запас в 1/8 — на неровные метки времени камеры. */
+        fun isDue(timestampNs: Long, drawnNs: Long, intervalNs: Long) = timestampNs < drawnNs || timestampNs - drawnNs >= intervalNs * 7 / 8
 
         private val QUAD = ByteBuffer.allocateDirect(32).order(ByteOrder.nativeOrder()).asFloatBuffer().apply {
             put(floatArrayOf(-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f))

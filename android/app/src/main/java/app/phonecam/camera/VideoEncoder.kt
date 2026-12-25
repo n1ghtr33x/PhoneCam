@@ -110,7 +110,7 @@ class VideoEncoder(val width: Int, val height: Int, val fps: Int, val keyframeIn
             return
         }
         if (data.isEmpty()) return
-        encodedMs += ((SystemClock.elapsedRealtimeNanos() / 1000 - info.presentationTimeUs) / 1000.0 - encodedMs) * 0.1
+        encodedMs += ((SystemClock.elapsedRealtimeNanos() / 1000 - info.presentationTimeUs) / 1000.0 - encodedMs) * if (encodedMs == 0.0) 1.0 else 0.1
         val keyframe = info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0
         val config = synchronized(this) {
             parameterSets.takeIf { keyframe && configNeeded }?.also { configNeeded = false }

@@ -261,6 +261,7 @@ class StreamingTest {
             device.findObject(By.desc("Настройки")).click()
             for (state in listOf(true, false)) {
                 waitForUi("latency-$state", By.desc("Низкая задержка"))
+                device.findObject(By.desc("Без обработки"))?.click() // есть не у каждой камеры
                 device.findObject(By.desc("Низкая задержка")).click()
                 until("новая конфигурация") { it.type == Protocol.VIDEO_CONFIG }
                 val key = until("ключевой кадр") { it.type == Protocol.VIDEO_FRAME }

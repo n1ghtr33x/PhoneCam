@@ -219,7 +219,12 @@ private fun SettingsSheet(state: UiState, engine: Engine, close: () -> Unit) {
             Choice("Ключевой кадр", listOf(1, 2), s.keyframeInterval, { "раз в $it с" }) { v -> change { it.copy(keyframeInterval = v) } }
             Choice("Ориентация", CaptureOrientation.entries, s.orientation, { it.title }) { v -> change { it.copy(orientation = v) } }
             Toggle("Зеркально", s.mirror) { v -> change { it.copy(mirror = v) } }
-            Toggle("Низкая задержка", state.lowLatency, engine::setLowLatency)
+            Toggle("Низкая задержка", state.tuning.lowLatency) { engine.setTuning(state.tuning.copy(lowLatency = it)) }
+            if (engine.canSkipProcessing(s.lens))
+                Toggle("Без обработки", state.tuning.noProcessing) { engine.setTuning(state.tuning.copy(noProcessing = it)) }
+            if (engine.canHighSpeed(s.lens))
+                Toggle("Скоростной 720p", state.tuning.highSpeed) { engine.setTuning(state.tuning.copy(highSpeed = it)) }
+            if (state.highSpeedFailed) Text("Телефон не включил скоростной режим, съёмка идёт как обычно.", color = MaterialTheme.colorScheme.error)
 
             Title("Изображение")
             Value("Зум", String.format(Locale.getDefault(), "%.1f×", s.zoom), s.zoom.toFloat(), 1f..maxOf(lens?.maxZoom?.toFloat() ?: 1f, 1.1f)) { v -> change { it.copy(zoom = v.toDouble()) } }
@@ -238,7 +243,7 @@ private fun SettingsSheet(state: UiState, engine: Engine, close: () -> Unit) {
             Toggle("Передавать микрофон", s.audio) { v -> change { it.copy(audio = v) } }
 
             Title("Диагностика")
-            val timings by produceState("", state.lowLatency) {
+            val timings by produceState("", state.tuning) {
                 while (true) {
                     value = engine.timings()
                     delay(1000)
