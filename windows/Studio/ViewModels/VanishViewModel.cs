@@ -32,11 +32,20 @@ public sealed partial class VanishViewModel : ObservableObject, IDisposable
     [ObservableProperty] private double _seconds;
     [ObservableProperty] private string _vanishSound;
     [ObservableProperty] private string _appearSound;
+    [ObservableProperty] private bool _vanishReversed;
+    [ObservableProperty] private bool _appearReversed;
+    [ObservableProperty] private double _vanishOffset;
+    [ObservableProperty] private double _appearOffset;
     [ObservableProperty] private double _volume;
+    [ObservableProperty] private double _callVolume;
+    [ObservableProperty] private double _rememberSeconds;
+    [ObservableProperty] private bool _showHands;
+    private Dictionary<VanishEffect, double[]> _effectValues;
 
     // Только для показа: в настройки не входят.
     [ObservableProperty] private IReadOnlyList<Choice<string>> _microphones = [];
     [ObservableProperty] private IReadOnlyList<Choice<string>> _soundChoices = [];
+    [ObservableProperty] private IReadOnlyList<EffectParameterViewModel> _effectParameters = [];
     [ObservableProperty] private bool _isReady;
     [ObservableProperty] private bool _isHidden;
     [ObservableProperty] private bool _isRecording;
@@ -57,7 +66,14 @@ public sealed partial class VanishViewModel : ObservableObject, IDisposable
         _seconds = options.DurationMs / 1000.0;
         _vanishSound = options.VanishSound;
         _appearSound = options.AppearSound;
+        (_vanishReversed, _appearReversed) = (options.VanishReversed, options.AppearReversed);
+        (_vanishOffset, _appearOffset) = (options.VanishOffsetMs, options.AppearOffsetMs);
         _volume = options.Volume;
+        _callVolume = options.CallVolume ?? options.Volume;
+        _rememberSeconds = options.RememberDelayMs / 1000.0;
+        _showHands = options.ShowHands;
+        _effectValues = new(options.EffectValues ?? new Dictionary<VanishEffect, double[]>());
+        LoadEffectParameters();
         Tuning = new TuningViewModel(options.Tuning);
         Tuning.Changed += Apply;
         foreach (var gesture in options.Gestures) AddItem(gesture);
@@ -65,16 +81,20 @@ public sealed partial class VanishViewModel : ObservableObject, IDisposable
         RefreshMicrophones();
 
         _engine.StatusChanged += s => _dispatcher.BeginInvoke(() => Show(s));
-        _engine.Switched += hidden => PlaySound(hidden ? _engine.Options.VanishSound : _engine.Options.AppearSound);
+        _engine.Switching = StartSound;
+        _engine.HandsTracked += hands => HandsTracked?.Invoke(_engine.Options is { Enabled: true, ShowHands: true } ? hands : []);
         _engine.Recorded += gesture => _dispatcher.BeginInvoke(() => GestureRecorded(gesture));
         _engine.Error += message => Error?.Invoke(message);
         _sounds.Error += message => Error?.Invoke(message);
         _engine.Options = Options;
+        PreloadSounds();
         UpdateMicrophone();
     }
 
     public event Action<VanishOptions>? Changed;
     public event Action<string>? Error;
+    /// <summary>Кисти, которые нужно нарисовать поверх превью. Приходит на фоновом потоке.</summary>
+    public event Action<IReadOnlyList<Hand>>? HandsTracked;
 
     public VanishEngine Engine => _engine;
     public TuningViewModel Tuning { get; }
@@ -104,7 +124,12 @@ public sealed partial class VanishViewModel : ObservableObject, IDisposable
     {
         Enabled = Enabled, Mode = Mode, Tuning = Tuning.Tuning, Gestures = Gestures.Select(g => g.Gesture).ToList(),
         Microphone = Microphone ?? "", Effect = Effect, DurationMs = (int)Math.Round(Seconds * 1000),
-        VanishSound = VanishSound ?? "", AppearSound = AppearSound ?? "", Volume = Volume,
+        VanishSound = VanishSound ?? "", AppearSound = AppearSound ?? "",
+        VanishReversed = VanishReversed, AppearReversed = AppearReversed,
+        VanishOffsetMs = (int)Math.Round(VanishOffset), AppearOffsetMs = (int)Math.Round(AppearOffset),
+        Volume = Volume, CallVolume = CallVolume, RememberDelayMs = (int)Math.Round(RememberSeconds * 1000), ShowHands = ShowHands,
+        // Копия: движок читает настройки на другом потоке.
+        EffectValues = new Dictionary<VanishEffect, double[]>(_effectValues),
     };
 
     public static IReadOnlyList<Choice<GestureMode>> Modes { get; } =
@@ -118,7 +143,7 @@ public sealed partial class VanishViewModel : ObservableObject, IDisposable
     [
         new(VanishEffect.Dust, "Рассыпание в пыль"), new(VanishEffect.Teleport, "Телепорт"), new(VanishEffect.Glitch, "Глитч"),
         new(VanishEffect.Smoke, "Дым"), new(VanishEffect.Shatter, "Осколки"), new(VanishEffect.Dissolve, "Плавное растворение"),
-        new(VanishEffect.Cut, "Вспышка"),
+        new(VanishEffect.Cut, "Вспышка"), new(VanishEffect.Zoom, "Наезд камеры"),
     ];
 
     protected override void OnPropertyChanged(PropertyChangedEventArgs e)
@@ -132,6 +157,7 @@ public sealed partial class VanishViewModel : ObservableObject, IDisposable
                 {
                     (IsReady, IsHidden, IsRecording) = (false, false, false);
                     (StateText, BackgroundText, PoseText, RecordText) = ("Выключено", "", "", "");
+                    HandsTracked?.Invoke([]);
                 }
                 UpdateMicrophone();
                 Apply();
@@ -140,7 +166,19 @@ public sealed partial class VanishViewModel : ObservableObject, IDisposable
                 UpdateMicrophone();
                 Apply();
                 break;
-            case nameof(Effect) or nameof(Seconds) or nameof(VanishSound) or nameof(AppearSound) or nameof(Volume):
+            case nameof(Effect):
+                LoadEffectParameters();
+                Apply();
+                break;
+            case nameof(VanishSound) or nameof(AppearSound) or nameof(VanishReversed) or nameof(AppearReversed):
+                PreloadSounds();
+                Apply();
+                break;
+            case nameof(ShowHands):
+                HandsTracked?.Invoke([]);
+                Apply();
+                break;
+            case nameof(Seconds) or nameof(Volume) or nameof(CallVolume) or nameof(VanishOffset) or nameof(AppearOffset) or nameof(RememberSeconds):
                 Apply();
                 break;
         }
@@ -150,6 +188,25 @@ public sealed partial class VanishViewModel : ObservableObject, IDisposable
     {
         _engine.Options = Options;
         Changed?.Invoke(_engine.Options);
+    }
+
+    private void LoadEffectParameters()
+    {
+        var effect = Effect;
+        var values = EffectOptions.Values(effect, _effectValues);
+        EffectParameters = EffectOptions.For(effect).Select((p, i) => new EffectParameterViewModel(p, values[i], () =>
+        {
+            _effectValues[effect] = EffectParameters.Select(e => e.Value).ToArray();
+            Apply();
+        })).ToList();
+    }
+
+    [RelayCommand]
+    private void ResetEffect()
+    {
+        _effectValues.Remove(Effect);
+        LoadEffectParameters();
+        Apply();
     }
 
     [RelayCommand]
@@ -252,10 +309,10 @@ public sealed partial class VanishViewModel : ObservableObject, IDisposable
     // ------------------------------------------------------------------ звуки
 
     [RelayCommand]
-    private void PreviewVanishSound() => PlaySound(VanishSound);
+    private void PreviewVanishSound() => PlaySound(VanishSound, VanishReversed);
 
     [RelayCommand]
-    private void PreviewAppearSound() => PlaySound(AppearSound);
+    private void PreviewAppearSound() => PlaySound(AppearSound, AppearReversed);
 
     [RelayCommand]
     private void BrowseVanishSound() => Browse(path => VanishSound = path);
@@ -282,11 +339,33 @@ public sealed partial class VanishViewModel : ObservableObject, IDisposable
         SoundChoices = list;
     }
 
-    private void PlaySound(string sound)
+    private void PreloadSounds()
     {
-        var devices = new List<string?> { null };
-        if (_microphoneOutput() is { } device) devices.Add(device);
-        _sounds.Play(sound, _engine.Options.Volume, devices);
+        _sounds.Preload(VanishSound, VanishReversed);
+        _sounds.Preload(AppearSound, AppearReversed);
+    }
+
+    /// <summary>Запускает звук перехода и возвращает, через сколько миллисекунд начать эффект. Вызывается на любом потоке.</summary>
+    private double StartSound(bool hiding)
+    {
+        var o = _engine.Options;
+        var (sound, reversed, offset) = hiding ? (o.VanishSound, o.VanishReversed, o.VanishOffsetMs) : (o.AppearSound, o.AppearReversed, o.AppearOffsetMs);
+        if (_sounds.Hit(sound, reversed) is not { } hit)
+        {
+            PlaySound(sound, reversed);
+            return 0;
+        }
+        var plan = SoundTiming.Plan(hit, hiding, offset, o.DurationMs);
+        PlaySound(sound, reversed, plan.Skip, plan.SoundDelay);
+        return plan.EffectDelay;
+    }
+
+    private void PlaySound(string sound, bool reversed, double skip = 0, double delay = 0)
+    {
+        var o = _engine.Options;
+        var outputs = new List<(string?, double)> { (null, o.Volume) };
+        if (_microphoneOutput() is { } device) outputs.Add((device, o.CallVolume ?? o.Volume));
+        _sounds.Play(sound, reversed, outputs, skip, delay);
     }
 
     private void Show(VanishStatus s)

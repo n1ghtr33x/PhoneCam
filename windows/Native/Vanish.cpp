@@ -18,7 +18,7 @@ namespace {
 constexpr uint8_t kLearn = 20;  // LEARN = 0.08: ниже этого после расширения маски человека точно нет
 constexpr float kPi = 3.14159265f;
 
-enum Effect { kDissolve, kCut, kTeleport, kGlitch, kSmoke, kDust, kShatter, kEffectCount };
+enum Effect { kDissolve, kCut, kTeleport, kGlitch, kSmoke, kDust, kShatter, kZoom, kEffectCount };
 
 uint32_t Hash(uint32_t x, uint32_t y, uint32_t seed) {
     uint32_t h = x * 374761393u + y * 668265263u + seed * 2246822519u;
@@ -180,7 +180,7 @@ public:
     }
 
     void Render(const PcFrame& frame, const float* matte, int mw, int mh, const float* hands, int handCount, int effect,
-                float t, uint32_t seed, uint8_t* out) {
+                const float* options, float t, uint32_t seed, uint8_t* out) {
         std::scoped_lock guard(lock_);
         Prepare(frame.width, frame.height);
         // Маска удаления: с запасом на волосы и края, вместе с прошлым кадром (быстрые движения) и с руками,
@@ -204,13 +204,14 @@ public:
         FindBounds();
         if (right_ <= left_) return;
         switch (effect) {
-            case kCut: Cut(t); break;
-            case kTeleport: Teleport(t); break;
-            case kGlitch: Glitch(t, seed); break;
-            case kSmoke: Smoke(t, seed, mw); break;
-            case kDust: Dust(t, seed); break;
-            case kShatter: Shatter(t, seed); break;
-            default: Dissolve(t); break;
+            case kCut: Cut(t, options[0]); break;
+            case kTeleport: Teleport(t, options[0], options[1]); break;
+            case kGlitch: Glitch(t, seed, options[0], options[1]); break;
+            case kSmoke: Smoke(t, seed, mw, options[0], options[1]); break;
+            case kDust: Dust(t, seed, options[0], options[1]); break;
+            case kShatter: Shatter(t, seed, options[0], options[1]); break;
+            case kZoom: Zoom(t, options[0]); break;
+            default: Dissolve(t, options[0]); break;
         }
     }
 
@@ -435,13 +436,95 @@ private:
         });
     }
 
-    void Dissolve(float t) {
-        const float opacity = 1 - Smooth(t);
-        ForBlocks([&](int bx, int by) { Put(bx, by, bx, by, opacity); });
+    // Как Put на своём месте, но человек не в фокусе: taps — сдвиги выборок в пикселях.
+    template <size_t kCount>
+    void PutBlurred(int bx, int by, const int (&taps)[kCount][2], float opacity) {
+        const int strength = int(opacity * 256);
+        int u = 0, v = 0, total = 0;
+        for (int i = 0; i < 4; ++i) {
+            const int px = bx * 2 + (i & 1), py = by * 2 + (i >> 1);
+            int luma = 0, alphas = 0;
+            for (const auto& tap : taps) {
+                const int x = std::clamp(px + tap[0], 0, w_ - 1);
+                const int y = std::clamp(py + tap[1], 0, h_ - 1);
+                const int alpha = alpha_.data[size_t(y) * w_ + x];
+                if (!alpha) continue;
+                const uint8_t* c = source_->uv + size_t(y / 2) * source_->strideUV + (x & ~1);
+                luma += source_->y[size_t(y) * source_->strideY + x] * alpha;
+                u += c[0] * alpha;
+                v += c[1] * alpha;
+                alphas += alpha;
+            }
+            if (!alphas) continue;
+            total += alphas;
+            uint8_t& target = out_[size_t(py) * w_ + px];
+            target = Mix(target, luma / alphas, alphas * strength / (255 * int(kCount)));
+        }
+        if (!total) return;
+        uint8_t* uv = OutUv(bx, by);
+        const int weight = total * strength / (255 * int(kCount) * 4);
+        uv[0] = Mix(uv[0], u / total, weight);
+        uv[1] = Mix(uv[1], v / total, weight);
     }
 
-    void Cut(float t) {
-        const float flash = std::max(0.f, 1 - std::abs(t - 0.5f) * 3) * 0.85f;
+    // Движение «камеры»: весь готовый кадр увеличивается от центра и сдвигается, dx и dy — в пикселях.
+    void Reframe(float scale, float dx, float dy) {
+        frame_.assign(out_, out_ + size_t(w_) * h_ * 3 / 2);
+        const auto resample = [&](const uint8_t* in, uint8_t* out, int width, int height, int channels, float shiftX, float shiftY, int y) {
+            const float sy = std::clamp((y + 0.5f - height / 2.f - shiftY) / scale + height / 2.f - 0.5f, 0.f, float(height - 1));
+            const int y0 = int(sy), y1 = std::min(y0 + 1, height - 1), fy = int((sy - y0) * 256);
+            const size_t stride = size_t(width) * channels;
+            const uint8_t *a = in + y0 * stride, *b = in + y1 * stride;
+            for (int x = 0; x < width; ++x) {
+                const float sx = std::clamp((x + 0.5f - width / 2.f - shiftX) / scale + width / 2.f - 0.5f, 0.f, float(width - 1));
+                const int x0 = int(sx), x1 = std::min(x0 + 1, width - 1), fx = int((sx - x0) * 256);
+                for (int c = 0; c < channels; ++c)
+                    out[y * stride + x * channels + c] = Mix(Mix(a[x0 * channels + c], a[x1 * channels + c], fx),
+                                                             Mix(b[x0 * channels + c], b[x1 * channels + c], fx), fy);
+            }
+        };
+        const size_t luma = size_t(w_) * h_;
+        ParallelRows(bh_, [&](int begin, int end) {
+            for (int by = begin; by < end; ++by) {
+                resample(frame_.data(), out_, w_, h_, 1, dx, dy, by * 2);
+                resample(frame_.data(), out_, w_, h_, 1, dx, dy, by * 2 + 1);
+                resample(frame_.data() + luma, out_ + luma, bw_, bh_, 2, dx / 2, dy / 2, by);
+            }
+        });
+    }
+
+    void Dissolve(float t, float blur) {
+        static constexpr float kDisc[][2] = {{0, 0}, {0.5f, 0}, {-0.5f, 0}, {0, 0.5f}, {0, -0.5f}, {0.95f, 0.3f}, {-0.95f, -0.3f},
+                                             {-0.3f, 0.95f}, {0.3f, -0.95f}, {0.68f, -0.68f}, {-0.68f, 0.68f}, {0.7f, 0.7f}, {-0.7f, -0.7f}};
+        const float opacity = 1 - Smooth(t), radius = t * w_ / 160 * blur;
+        int taps[std::size(kDisc)][2];
+        for (size_t i = 0; i < std::size(kDisc); ++i)
+            for (int c = 0; c < 2; ++c) taps[i][c] = int(std::lround(kDisc[i][c] * radius));
+        const int reach = int(radius / 2) + 8;  // в блоках, с запасом на мягкий край маски
+        ForBlocks([&](int bx, int by) {
+            if (radius < 1) Put(bx, by, bx, by, opacity);
+            else if (bx > left_ - reach && bx < right_ + reach && by > top_ - reach && by < bottom_ + reach) PutBlurred(bx, by, taps, opacity);
+        });
+    }
+
+    // Камера резко наезжает, а человек расплывается наружу и гаснет.
+    void Zoom(float t, float power) {
+        const float centerX = (left_ + right_) / 2.f, centerY = (top_ + bottom_) / 2.f;
+        const float k = Smooth(t), bell = std::sin(kPi * t);
+        ForBlocks([&](int bx, int by) {
+            for (int i = 5; i >= 0; --i) {
+                const float scale = 1 + (0.35f * k + i * 0.05f * bell) * power;
+                const int sx = int(std::floor(centerX + (bx - centerX) / scale + 0.5f)), sy = int(std::floor(centerY + (by - centerY) / scale + 0.5f));
+                // Вокруг человека пусто; запас — на мягкий край маски.
+                if (sx < left_ - 8 || sx >= right_ + 8 || sy < top_ - 8 || sy >= bottom_ + 8) continue;
+                Put(bx, by, sx, sy, (1 - k) * (i ? 0.2f : 1.f));
+            }
+        });
+        Reframe(1 + 0.14f * bell * power, 0, 0);
+    }
+
+    void Cut(float t, float glow) {
+        const float flash = std::max(0.f, 1 - std::abs(t - 0.5f) * 3) * 0.85f * glow;
         ForBlocks([&](int bx, int by) {
             if (t < 0.5f) Put(bx, by, bx, by, 1);
             Tint(bx, by, 235, flash);
@@ -449,7 +532,15 @@ private:
     }
 
     // Человек сжимается в светящуюся линию, линия гаснет.
-    void Teleport(float t) {
+    void Teleport(float t, float glow, float hue) {
+        // Насыщенный светлый цвет заданного тона (HSL 100 %, 75 %) в YUV BT.709.
+        const auto channel = [&](float n) {
+            const float k = std::fmod(n + hue / 30, 12.f);
+            return 0.75f - 0.25f * std::clamp(std::min(k - 3, 9 - k), -1.f, 1.f);
+        };
+        const float r = channel(0), g = channel(8), b = channel(4), y = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+        const int haloY = int(16 + 219 * y), haloU = int(128 + 224 * (b - y) / 1.8556f), haloV = int(128 + 224 * (r - y) / 1.5748f);
+        const float halo = 0.5f * std::sin(kPi * t) * glow, reach = bh_ * 0.35f;
         const float center = (left_ + right_) / 2.f, middle = (top_ + bottom_) / 2.f;
         const float half = std::max(1.f, (bottom_ - top_) / 2.f);
         const float in = Smooth(t * 2), out = Smooth(t * 2 - 1);
@@ -457,14 +548,17 @@ private:
         ForBlocks([&](int bx, int by) {
             if (t < 0.5f) Put(bx, by, int(center + (bx - center) / squeeze), by, 1, in);
             const float dx = (bx - center) / width, dy = (by - middle) / (half * (1 - out * 0.9f));
-            if (std::abs(dx) < 6) Tint(bx, by, 235, in * (1 - out) * 1.3f * std::exp(-dx * dx * 0.5f - dy * dy * dy * dy), 140, 120);
+            const float hx = (bx - center) / reach, hy = (by - middle) / reach, distance = hx * hx + hy * hy;
+            if (distance < 9) Tint(bx, by, haloY, halo * std::exp(-distance), haloU, haloV);
+            if (std::abs(dx) < 6)
+                Tint(bx, by, 235, in * (1 - out) * 1.3f * glow * std::exp(-dx * dx * 0.5f - dy * dy * dy * dy), Mix(128, haloU, 64), Mix(128, haloV, 64));
         });
     }
 
-    // Полосы дёргаются в стороны, цвет расслаивается, полосы пропадают по одной.
-    void Glitch(float t, uint32_t seed) {
+    // Полосы дёргаются в стороны, цвет расслаивается, полосы пропадают по одной, камера трясётся.
+    void Glitch(float t, uint32_t seed, float strength, float shake) {
         const uint32_t step = seed + uint32_t(t * 16);
-        const float power = 0.35f + 0.65f * std::sin(t * kPi);
+        const float bell = std::sin(t * kPi), power = (0.35f + 0.65f * bell) * strength;
         const int band = std::max(4, bh_ / 36);
         ForBlocks([&](int bx, int by) {
             const int row = by / band;
@@ -473,13 +567,16 @@ private:
             const int shift = jump > 0.45f ? int((Random(row, 2, step) - 0.5f) * bw_ * 0.14f * power) : 0;
             Put(bx, by, bx - shift, by, 1, jump > 0.93f ? 0.5f : 0.f, int(bw_ * 0.012f * power));
         });
+        const float shock = bell * shake;
+        if (shock > 0.05f)
+            Reframe(1 + 0.03f * shock, (Random(1, 11, step) - 0.5f) * w_ * 0.03f * shock, (Random(2, 11, step) - 0.5f) * h_ * 0.02f * shock);
     }
 
-    void Smoke(float t, uint32_t seed, int mw) {
+    void Smoke(float t, uint32_t seed, int mw, float power, float spread) {
         Map cloud = matteMap_;
-        Filter<true>(cloud, scratch_, mw / 40);
-        Filter<false>(cloud, scratch_, mw / 24);
-        Filter<false>(cloud, scratch_, mw / 24);
+        Filter<true>(cloud, scratch_, int(mw / 40 * spread));
+        Filter<false>(cloud, scratch_, int(mw / 24 * spread));
+        Filter<false>(cloud, scratch_, int(mw / 24 * spread));
         Upscale(cloud, bw_, bh_, learnMask_);
         const float envelope = t < 0.4f ? Smooth(t / 0.4f) : 1 - Smooth((t - 0.5f) / 0.5f);
         const float person = 1 - Smooth((t - 0.3f) / 0.2f), scale = 14.f / bw_;
@@ -490,29 +587,34 @@ private:
             const float x = bx * scale, y = by * scale + t * 2.5f;
             const float noise = Noise(x, y, seed) * 0.55f + Noise(x * 2.1f, y * 2.1f + t, seed + 1) * 0.3f + Noise(x * 4.3f, y * 4.3f, seed + 2) * 0.15f;
             const float density = (region / 255.f * 1.9f + noise * 1.2f - 0.75f) * envelope * 1.5f - (1 - envelope) * noise;
-            Tint(bx, by, int(120 + noise * 110), density, 130, 126);
+            Tint(bx, by, int(120 + noise * 110), density * power, 130, 126);
         });
     }
 
     // Рассыпание: волна идёт по человеку, отставшие зёрна улетают вверх и в сторону.
-    void Dust(float t, uint32_t seed) {
+    void Dust(float t, uint32_t seed, float spread, float size) {
         const float width = float(right_ - left_);
+        // Блоки одного зерна летят вместе. Размер задан для 1080p.
+        const int grain = std::max(1, int(std::lround(size * bw_ / 960)));
         const auto start = [&](int bx, int by) {
+            bx -= bx % grain;
+            by -= by % grain;
             const float across = std::clamp((bx - left_) / width, 0.f, 1.f);
             return 0.62f * (across * 0.6f + Noise(bx * 24.f / bw_, by * 24.f / bw_, seed) * 0.3f + Random(bx, by, seed) * 0.1f);
         };
         ForBlocks([&](int bx, int by) {
             if (AlphaAt(bx, by) && t < start(bx, by)) Put(bx, by, bx, by, 1);
         });
-        const float reach = bw_ * 0.22f;
+        const float reach = bw_ * 0.22f * spread;
         for (int by = top_; by < bottom_; ++by)
             for (int bx = left_; bx < right_; ++bx) {
                 if (AlphaAt(bx, by) < 100) continue;
                 const float age = (t - start(bx, by)) / 0.38f;
                 if (age <= 0 || age >= 1) continue;
-                const float a = Random(bx, by, seed + 1), b = Random(bx, by, seed + 2);
+                const int gx = bx - bx % grain, gy = by - by % grain;
+                const float a = Random(gx, gy, seed + 1), b = Random(gx, gy, seed + 2);
                 if (a < age * 0.8f) continue;  // зёрна редеют
-                const float swirl = Noise(bx * 0.03f, by * 0.03f + age * 2, seed + 3) - 0.5f;
+                const float swirl = Noise(gx * 0.03f, gy * 0.03f + age * 2, seed + 3) - 0.5f;
                 const int dx = int(-(0.3f + b) * age * age * reach + swirl * age * reach * 0.5f);
                 const int dy = int(-(0.2f + a) * age * age * reach * 0.8f + swirl * age * reach * 0.6f);
                 Put(bx + dx, by + dy, bx, by, 1 - age * age);
@@ -520,8 +622,8 @@ private:
     }
 
     // Осколки — ячейки Вороного на сетке, неподвижной относительно кадра.
-    void Shatter(float t, uint32_t seed) {
-        const int cell = std::max(8, bh_ / 11);
+    void Shatter(float t, uint32_t seed, float pieces, float spread) {
+        const int cell = std::max(8, int(bh_ / 11 / pieces));
         const int cells = bw_ / cell + 3;
         const auto seedX = [&](int cx, int cy) { return (cx + 0.1f + Random(cx, cy, seed) * 0.8f) * cell; };
         const auto seedY = [&](int cx, int cy) { return (cy + 0.1f + Random(cx, cy, seed + 1) * 0.8f) * cell; };
@@ -545,8 +647,8 @@ private:
                 const float k = std::max(0.f, (t - 0.08f - Random(cx, cy, seed + 2) * 0.15f) / 0.77f);
                 const float opacity = 1 - Smooth(k * 1.2f - 0.2f);
                 if (opacity <= 0) continue;
-                const float moveX = (x - centerX) * k * 0.9f;
-                const float moveY = (y - centerY) * k * 0.4f + k * k * bh_ * 0.75f;
+                const float moveX = (x - centerX) * k * 0.9f * spread;
+                const float moveY = (y - centerY) * k * 0.4f * spread + k * k * bh_ * 0.75f;
                 const float angle = (Random(cx, cy, seed + 3) - 0.5f) * 5 * k, c = std::cos(angle), s = std::sin(angle);
                 const int id = (cy + 1) * cells + cx + 1;
                 // Блик на трещинах в момент удара.
@@ -565,6 +667,7 @@ private:
     std::mutex lock_;
     int w_ = 0, h_ = 0, bw_ = 0, bh_ = 0;
     std::vector<uint8_t> plate_, view_;  // что запомнили и то же с заполненными дырами
+    std::vector<uint8_t> frame_;         // копия готового кадра для движения камеры
     std::vector<uint8_t> known_;         // насколько блок 2x2 известен, 0…255
     std::vector<int> owner_;
     Map learnMap_, learnMask_, matteMap_, alpha_, remove_, scratch_, grown_, previousLearn_, previousHide_;
@@ -605,11 +708,12 @@ PC_API float PcVanishLearn(void* vanish, const PcFrame* frame, const float* matt
 }
 
 PC_API int32_t PcVanishRender(void* vanish, const PcFrame* frame, const float* matte, int32_t mw, int32_t mh, const float* hands,
-                              int32_t handCount, int32_t effect, float progress, uint32_t seed, uint8_t* output) {
+                              int32_t handCount, int32_t effect, const float* options, float progress, uint32_t seed,
+                              uint8_t* output) {
     if (!vanish || !Valid(frame) || !matte || mw < 16 || mh < 16 || handCount < 0 || (handCount && !hands) || !output || effect < 0 ||
-        effect >= kEffectCount)
+        effect >= kEffectCount || !options)
         return E_INVALIDARG;
-    static_cast<Vanish*>(vanish)->Render(*frame, matte, mw, mh, hands, handCount, effect, std::clamp(progress, 0.f, 1.f), seed, output);
+    static_cast<Vanish*>(vanish)->Render(*frame, matte, mw, mh, hands, handCount, effect, options, std::clamp(progress, 0.f, 1.f), seed, output);
     return S_OK;
 }
 

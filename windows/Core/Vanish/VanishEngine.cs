@@ -5,7 +5,7 @@ using PhoneCam.Core.Video;
 namespace PhoneCam.Core.Vanish;
 
 /// <summary>Порядок совпадает с enum Effect в windows/Native/Vanish.cpp.</summary>
-public enum VanishEffect { Dissolve, Cut, Teleport, Glitch, Smoke, Dust, Shatter }
+public enum VanishEffect { Dissolve, Cut, Teleport, Glitch, Smoke, Dust, Shatter, Zoom }
 
 public sealed record VanishOptions
 {
@@ -19,10 +19,25 @@ public sealed record VanishOptions
     public string Microphone { get; init; } = "";
     public VanishEffect Effect { get; init; } = VanishEffect.Dust;
     public int DurationMs { get; init; } = 1400;
+    /// <summary>Изменённые настройки эффектов, см. EffectOptions.</summary>
+    public IReadOnlyDictionary<VanishEffect, double[]> EffectValues { get; init; } = new Dictionary<VanishEffect, double[]>();
+    /// <summary>Сколько ждать после «Запомнить фон».</summary>
+    public int RememberDelayMs { get; init; } = 5000;
     /// <summary>Имя встроенного звука, путь к файлу или пустая строка.</summary>
     public string VanishSound { get; init; } = "whoosh";
     public string AppearSound { get; init; } = "pop";
+    /// <summary>Проигрывать задом наперёд.</summary>
+    public bool VanishReversed { get; init; }
+    public bool AppearReversed { get; init; }
+    /// <summary>Сдвиг эффекта относительно самого громкого места звука.</summary>
+    public int VanishOffsetMs { get; init; }
+    public int AppearOffsetMs { get; init; }
+    /// <summary>Рисовать найденные кисти поверх превью в студии.</summary>
+    public bool ShowHands { get; init; } = true;
+    /// <summary>Громкость для вас.</summary>
     public double Volume { get; init; } = 0.7;
+    /// <summary>Громкость для собеседников; null — как для вас.</summary>
+    public double? CallVolume { get; init; }
 }
 
 /// <param name="Coverage">Какая доля фона известна, 0…1.</param>
@@ -41,7 +56,6 @@ public sealed unsafe class VanishEngine : IDisposable
 {
     private const int MaxSide = 1920;
     private const double RecordDelayMs = 3000, RecordMs = 1500, FaceIntervalMs = 100;
-    private static readonly TimeSpan RememberDelay = TimeSpan.FromSeconds(5);
     /// <summary>Фон учится непрерывно, но видеокарту не стоит занимать на каждом кадре.</summary>
     private static readonly TimeSpan LearnInterval = TimeSpan.FromMilliseconds(60);
     /// <summary>Первые маски пропускаются: сеть и экспозиция камеры ещё устанавливаются.</summary>
@@ -71,6 +85,7 @@ public sealed unsafe class VanishEngine : IDisposable
     private float _progress;
     private TimeSpan _last, _lastLearn, _lastStatus;
     private long _rememberAt;
+    private int _switching;
     private volatile float _coverage;
     private double _matteMs;
     private uint _seed = 1;
@@ -92,11 +107,14 @@ public sealed unsafe class VanishEngine : IDisposable
 
     // События приходят на фоновых потоках.
     public event Action<VanishStatus>? StatusChanged;
-    /// <summary>Переход начался: true — исчезает, false — появляется.</summary>
-    public event Action<bool>? Switched;
     public event Action<string>? Error;
     /// <summary>Запись жеста закончена; null — руку не увидели.</summary>
     public event Action<RecordedGesture?>? Recorded;
+    /// <summary>Кисти в очередном кадре; пустой список — рук нет.</summary>
+    public event Action<IReadOnlyList<Hand>>? HandsTracked;
+
+    /// <summary>Вызывается перед переходом: true — исчезает. Возвращает, сколько миллисекунд подождать, чтобы попасть в звук.</summary>
+    public Func<bool, double>? Switching { get; set; }
 
     public bool Hidden => _hidden;
 
@@ -129,16 +147,33 @@ public sealed unsafe class VanishEngine : IDisposable
     public void Toggle()
     {
         if (!_options.Enabled || !_ready) return;
-        _seed = (uint)Random.Shared.Next();
-        _hidden = !_hidden;
-        Switched?.Invoke(_hidden);
+        // Пока переход ждёт звука, повторные нажатия не считаются.
+        if (Interlocked.Exchange(ref _switching, 1) != 0) return;
+        double delay = 0;
+        try { delay = Switching?.Invoke(!_hidden) ?? 0; }
+        catch (Exception e) { Error?.Invoke("Звук эффекта: " + e.Message); }
+        if (delay < 1) Switch();
+        else Task.Delay((int)delay).ContinueWith(_ => Switch(), TaskScheduler.Default);
+    }
+
+    private void Switch()
+    {
+        // За время ожидания эффект могли выключить.
+        if (_options.Enabled)
+        {
+            _seed = (uint)Random.Shared.Next();
+            _hidden = !_hidden;
+        }
+        Volatile.Write(ref _switching, 0);
         ReportStatus(force: true);
     }
 
-    /// <summary>Через 5 секунд запоминает кадр целиком: человек за это время должен выйти.</summary>
+    /// <summary>Через заданное время запоминает кадр целиком: человек за это время должен выйти.</summary>
     public void RememberBackground()
     {
-        if (_options.Enabled && _ready) Interlocked.Exchange(ref _rememberAt, (_clock.Elapsed + RememberDelay).Ticks);
+        var options = _options;
+        if (options.Enabled && _ready)
+            Interlocked.Exchange(ref _rememberAt, (_clock.Elapsed + TimeSpan.FromMilliseconds(Math.Clamp(options.RememberDelayMs, 1000, 15000))).Ticks);
     }
 
     /// <summary>Звук для распознавания щелчка: моно, −1…1; ageMs — сколько миллисекунд назад записан последний сэмпл.</summary>
@@ -196,9 +231,9 @@ public sealed unsafe class VanishEngine : IDisposable
                     // Человек двигается и открывает новые части фона.
                     if (_frames++ % 3 == 0) Learn(source, matte);
                     var hands = _handPoints;
-                    fixed (float* points = hands)
+                    fixed (float* points = hands, values = EffectOptions.ForNative(options))
                     Marshal.ThrowExceptionForHR(NativeMethods.PcVanishRender(_native, source, alpha, matte.Width, matte.Height,
-                        points, hands.Length / 42, (int)options.Effect, _progress, _seed, _output.Pointer));
+                        points, hands.Length / 42, (int)options.Effect, values, _progress, _seed, _output.Pointer));
                 }
             }
             _hasOutput = true;
@@ -308,6 +343,7 @@ public sealed unsafe class VanishEngine : IDisposable
         double time = _backgroundTime;
         var hands = _hands!.Track(frame);
         _handPoints = hands.SelectMany(h => h.Points).SelectMany(p => new[] { p.X, p.Y }).ToArray();
+        HandsTracked?.Invoke(hands);
         if (_faceFinder is { } finder && (record is not null || _gestures.NeedsFace) && time - _lastFace >= FaceIntervalMs)
         {
             _lastFace = time;

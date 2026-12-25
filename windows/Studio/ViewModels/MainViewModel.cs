@@ -124,6 +124,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             RequestPhoneAudio();
         };
         Vanish.Error += message => OnUi(() => Problem = message);
+        Vanish.HandsTracked += hands => OnUi(() => ShowHands(hands));
         _discovery.Changed += () => OnUi(RefreshTargets);
         _connection.StatusChanged += status =>
         {
@@ -269,6 +270,21 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         }
         IsActive = true;
         _connection.Connect(target);
+    }
+
+    /// <summary>Кисти в долях превью: точки и узнана ли поза.</summary>
+    public event Action<IReadOnlyList<(Point[] Points, bool Known)>>? HandsMoved;
+
+    private void ShowHands(IReadOnlyList<Hand> hands)
+    {
+        if (_source.Width == 0) hands = [];
+        var options = Picture.Options;
+        var tuning = Vanish.Tuning.Tuning;
+        HandsMoved?.Invoke(hands.Select(h => (h.Points.Select(p =>
+        {
+            var (x, y) = FrameLayout.ToOutput(p.X, p.Y, _source.Width, _source.Height, options);
+            return new Point(x, y);
+        }).ToArray(), Poses.Classify(h, tuning) != HandPose.None)).ToList());
     }
 
     /// <summary>Фокус по клику в превью; координаты 0…1.</summary>

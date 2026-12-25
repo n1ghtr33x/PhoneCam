@@ -135,6 +135,13 @@ public class LayoutTests
         Assert.Equal(0.75, x, 6);
         Assert.Equal(0.5, y, 6);
         Assert.Null(FrameLayout.ToSource(0.01, 0.5, 1080, 1920, new PictureOptions { Fit = true }));
+        foreach (var o in new[] { options, new PictureOptions { Fit = true, FlipVertical = true, CropLeft = 0.1 } })
+        {
+            var source = FrameLayout.ToSource(0.45, 0.6, 1080, 1920, o)!.Value;
+            var output = FrameLayout.ToOutput(source.X, source.Y, 1080, 1920, o);
+            Assert.Equal(0.45, output.X, 6);
+            Assert.Equal(0.6, output.Y, 6);
+        }
     }
 }
 

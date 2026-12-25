@@ -83,6 +83,9 @@
                                MouseLeftButtonDown="OnPreviewMouseDown" MouseMove="OnPreviewMouseMove"
                                MouseLeftButtonUp="OnPreviewMouseUp" MouseWheel="OnPreviewWheel"
                                ToolTip="Клик — фокус, колесо — зум, перетаскивание — сдвиг" />
+                        <local:HandOverlay x:Name="Hands" IsHitTestVisible="False" ClipToBounds="True"
+                                           Width="{Binding ActualWidth, ElementName=PreviewImage}" Height="{Binding ActualHeight, ElementName=PreviewImage}"
+                                           Visibility="{Binding HasVideo, Converter={StaticResource BoolToVisibility}}" />
                         <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" MaxWidth="420"
                                     Visibility="{Binding HasVideo, Converter={StaticResource InverseBoolToVisibility}}">
                             <ui:SymbolIcon Symbol="PhoneDesktop24" FontSize="56" Foreground="#888888" />
@@ -221,6 +224,8 @@
                                 </ui:Button>
                                 <ui:Button Content="Запомнить фон" Command="{Binding RememberBackgroundCommand}" Margin="8,0,0,0" />
                             </StackPanel>
+                            <local:LabeledSlider Label="Запомнить фон через" Format="{}{0:0.#} с" Minimum="1" Maximum="15" Step="0.5" Value="{Binding RememberSeconds}" />
+                            <CheckBox Content="Рисовать руки поверх видео" IsChecked="{Binding ShowHands}" Margin="0,8,0,0" ToolTip="Видно только в студии, в камеру не попадает" />
                             <TextBlock x:Name="HotkeyText" Style="{StaticResource Hint}" Text="Alt+Shift+H — то же самое из любой программы." />
 
                             <TextBlock Style="{StaticResource FieldLabel}" Text="Жест" />
@@ -287,6 +292,16 @@
                             <TextBlock Style="{StaticResource FieldLabel}" Text="Эффект" />
                             <ComboBox ItemsSource="{x:Static vm:VanishViewModel.Effects}" DisplayMemberPath="Title" SelectedValuePath="Value" SelectedValue="{Binding Effect}" AutomationProperties.Name="Эффект" />
                             <local:LabeledSlider Label="Длительность" Format="{}{0:F1} с" Minimum="0.2" Maximum="4" Step="0.1" Value="{Binding Seconds}" />
+                            <ItemsControl ItemsSource="{Binding EffectParameters}" Focusable="False">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <local:LabeledSlider Label="{Binding Parameter.Label, Mode=OneTime}" Format="{Binding Parameter.Format, Mode=OneTime}"
+                                                             Minimum="{Binding Parameter.Minimum, Mode=OneTime}" Maximum="{Binding Parameter.Maximum, Mode=OneTime}"
+                                                             Step="{Binding Parameter.Step, Mode=OneTime}" Value="{Binding Value}" />
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                            <ui:Button Content="Вернуть настройки эффекта" Command="{Binding ResetEffectCommand}" Margin="0,8,0,0" />
 
                             <TextBlock Style="{StaticResource SectionTitle}" Text="Звуки" />
                             <TextBlock Style="{StaticResource FieldLabel}" Text="При исчезновении" />
@@ -295,13 +310,18 @@
                                 <ui:Button DockPanel.Dock="Right" Icon="{ui:SymbolIcon Play24}" Command="{Binding PreviewVanishSoundCommand}" Margin="6,0,0,0" ToolTip="Прослушать" AutomationProperties.Name="Прослушать звук исчезновения" />
                                 <ComboBox ItemsSource="{Binding SoundChoices}" DisplayMemberPath="Title" SelectedValuePath="Value" SelectedValue="{Binding VanishSound}" AutomationProperties.Name="Звук исчезновения" />
                             </DockPanel>
+                            <CheckBox Content="Задом наперёд" IsChecked="{Binding VanishReversed}" Margin="0,4,0,0" AutomationProperties.Name="Звук исчезновения задом наперёд" />
+                            <local:LabeledSlider Label="Сдвиг эффекта от удара звука" Format="{}{0:+0;−0;0} мс" Minimum="-500" Maximum="1500" Step="50" Value="{Binding VanishOffset}" />
                             <TextBlock Style="{StaticResource FieldLabel}" Text="При появлении" />
                             <DockPanel>
                                 <ui:Button DockPanel.Dock="Right" Content="Файл…" Command="{Binding BrowseAppearSoundCommand}" Margin="6,0,0,0" ToolTip="Выбрать свой файл" />
                                 <ui:Button DockPanel.Dock="Right" Icon="{ui:SymbolIcon Play24}" Command="{Binding PreviewAppearSoundCommand}" Margin="6,0,0,0" ToolTip="Прослушать" AutomationProperties.Name="Прослушать звук появления" />
                                 <ComboBox ItemsSource="{Binding SoundChoices}" DisplayMemberPath="Title" SelectedValuePath="Value" SelectedValue="{Binding AppearSound}" AutomationProperties.Name="Звук появления" />
                             </DockPanel>
-                            <local:LabeledSlider Label="Громкость" Format="{}{0:P0}" Minimum="0" Maximum="1" Step="0.05" Value="{Binding Volume}" />
+                            <CheckBox Content="Задом наперёд" IsChecked="{Binding AppearReversed}" Margin="0,4,0,0" AutomationProperties.Name="Звук появления задом наперёд" />
+                            <local:LabeledSlider Label="Сдвиг эффекта от удара звука" Format="{}{0:+0;−0;0} мс" Minimum="-500" Maximum="1500" Step="50" Value="{Binding AppearOffset}" />
+                            <local:LabeledSlider Label="Громкость для вас" Format="{}{0:P0}" Minimum="0" Maximum="2" Step="0.05" Value="{Binding Volume}" />
+                            <local:LabeledSlider Label="Громкость для собеседников" Format="{}{0:P0}" Minimum="0" Maximum="2" Step="0.05" Value="{Binding CallVolume}" />
                             <TextBlock Style="{StaticResource Hint}" Text="Собеседники услышат звук, если на вкладке «Звук» выбран VB-Cable." />
                             <TextBlock Style="{StaticResource Hint}" Text="Телефон должен стоять неподвижно. Это эффект, а не защита: при резком движении часть силуэта может мелькнуть." />
                         </StackPanel>

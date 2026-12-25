@@ -22,6 +22,7 @@ public partial class MainWindow
         _model = model;
         DataContext = model;
         InitializeComponent();
+        model.HandsMoved += Hands.Show;
         StateChanged += (_, _) =>
         {
             _model.PreviewEnabled = WindowState != WindowState.Minimized;

@@ -55,9 +55,11 @@ PC_API int32_t PcVanishCapture(void* vanish, const PcFrame* frame);
 // Запоминает фон вокруг человека. hands — по 21 точке (x, y в долях кадра) на кисть. Возвращает долю известного фона 0…1.
 PC_API float PcVanishLearn(void* vanish, const PcFrame* frame, const float* matte, int32_t mw, int32_t mh, const float* hands,
                            int32_t handCount);
+// options — два параметра эффекта, их смысл и пределы в Core/Vanish/EffectOptions.cs.
 // progress: 0 — человек виден, 1 — исчез. Выход — плотный NV12 размером с кадр.
 PC_API int32_t PcVanishRender(void* vanish, const PcFrame* frame, const float* matte, int32_t mw, int32_t mh, const float* hands,
-                              int32_t handCount, int32_t effect, float progress, uint32_t seed, uint8_t* output);
+                              int32_t handCount, int32_t effect, const float* options, float progress, uint32_t seed,
+                              uint8_t* output);
 // Вход нейросетей: RGB 0…1 через аффинное преобразование (выход → кадр), planar — CHW, иначе HWC.
 PC_API int32_t PcSampleRgb(const PcFrame* frame, const float* matrix, float* output, int32_t width, int32_t height,
                            int32_t planar);

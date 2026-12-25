@@ -106,28 +106,61 @@ public sealed unsafe class VanishEngineTests : IDisposable
 
     [Theory]
     [InlineData(VanishEffect.Dissolve), InlineData(VanishEffect.Cut), InlineData(VanishEffect.Teleport), InlineData(VanishEffect.Glitch)]
-    [InlineData(VanishEffect.Smoke), InlineData(VanishEffect.Dust), InlineData(VanishEffect.Shatter)]
+    [InlineData(VanishEffect.Smoke), InlineData(VanishEffect.Dust), InlineData(VanishEffect.Shatter), InlineData(VanishEffect.Zoom)]
     public void EffectStartsWithPersonAndEndsWithBackground(VanishEffect effect)
     {
         nint vanish = NativeMethods.PcVanishCreate();
         try
         {
             var buffer = new byte[Width * Height * 3 / 2];
+            float[] options = [.. EffectOptions.For(effect).Select(p => (float)p.Default), 0, 0];
             byte Luma(float progress, int personX, int x, int y)
             {
                 var frame = Draw(personX);
                 var matte = _matting.Run(frame);
                 fixed (float* alpha = matte.Alpha)
+                fixed (float* values = options)
                 fixed (byte* output = buffer)
-                    Assert.Equal(0, NativeMethods.PcVanishRender(vanish, frame, alpha, matte.Width, matte.Height, null, 0, (int)effect, progress, 3, output));
+                    Assert.Equal(0, NativeMethods.PcVanishRender(vanish, frame, alpha, matte.Width, matte.Height, null, 0, (int)effect, values, progress, 3, output));
                 return buffer[y * Width + x];
             }
             Assert.Equal(0, NativeMethods.PcVanishCapture(vanish, Draw(-400)));
             Assert.InRange(Luma(0, 600, 700, 500), 215, 235);
-            for (float t = 0.1f; t < 1; t += 0.1f) Luma(t, 600, 0, 0);
+            // Середина перехода не должна падать ни на краях настроек, ни у края кадра, и настройка должна что-то менять.
+            var parameters = EffectOptions.For(effect);
+            var middle = new List<byte[]>();
+            foreach (var pick in new Func<EffectParameter, double>[] { p => p.Minimum, p => p.Maximum })
+            {
+                options = [.. parameters.Select(p => (float)pick(p)), 0, 0];
+                for (float t = 0.1f; t < 1; t += 0.1f) Luma(t, 1150, 0, 0);
+                Luma(0.45f, 600, 0, 0);
+                middle.Add([.. buffer]);
+            }
+            Assert.NotEqual(middle[0], middle[1]);
             Assert.InRange(Luma(1, 600, 700, 500), Background(700, 500) - 3, Background(700, 500) + 3);
         }
         finally { NativeMethods.PcVanishDestroy(vanish); }
+    }
+
+    [Fact]
+    public void WaitsForSoundBeforeSwitching()
+    {
+        _engine.Options = new VanishOptions { Enabled = true, Mode = GestureMode.Off };
+        RunUntil(() => _status is { Ready: true }, 500, "запуск");
+        var asked = new List<bool>();
+        _engine.Switching = hiding =>
+        {
+            asked.Add(hiding);
+            return 300;
+        };
+        _engine.Toggle();
+        _engine.Toggle(); // повторное нажатие во время ожидания
+        Assert.False(_engine.Hidden);
+        RunUntil(() => _engine.Hidden, 500, "исчезновение после звука");
+        _engine.Switching = _ => throw new InvalidOperationException("звук сломан");
+        _engine.Toggle();
+        Assert.False(_engine.Hidden);
+        Assert.Equal([true], asked);
     }
 
     [Fact]
@@ -215,5 +248,45 @@ public class SoundTests
             Assert.True(samples.Max(Math.Abs) is > 0.15f and <= 1, id);
             Assert.True(Math.Abs(samples[0]) < 0.05 && Math.Abs(samples[^1]) < 0.05, $"{id}: щелчок на краю");
         }
+    }
+
+    [Fact]
+    public void FindsHitAndPlansAroundIt()
+    {
+        // Стерео, 1 кГц: тишина, удар на 500–520 мс, тишина.
+        var samples = new float[2000];
+        for (int i = 1000; i < 1040; i++) samples[i] = 0.8f;
+        Assert.Equal((510, 540), SoundTiming.Find(samples, 2, 1000));
+        Assert.Equal((0, 0), SoundTiming.Find([], 1, 44100));
+
+        // Удар и нужный момент эффекта совпадают при любых настройках.
+        foreach (bool hiding in new[] { true, false })
+            foreach (double offset in new[] { -500.0, 0, 1500 })
+                foreach (double hit in new[] { 10.0, 510 })
+                {
+                    var plan = SoundTiming.Plan(hit, hiding, offset, 1400);
+                    Assert.True(plan is { Skip: >= 0, SoundDelay: >= 0, EffectDelay: >= 0 } && plan.Skip <= hit);
+                    double hitAt = plan.SoundDelay + hit - plan.Skip, moment = plan.EffectDelay + (hiding ? 0 : 1400);
+                    Assert.Equal(offset, moment - hitAt, 6);
+                }
+        Assert.Equal(new SoundPlan(450, 0, 60), SoundTiming.Plan(510, true, 0, 1400));
+    }
+
+    [Fact]
+    public void ReversedSoundHitsNearItsEnd()
+    {
+        var board = new SoundBoard();
+        Assert.True(board.Hit("boom", false) < 200);
+        Assert.True(board.Hit("boom", true) > 500);
+        Assert.Null(board.Hit("", false));
+        Assert.Null(board.Hit(@"C:\нет такого файла.mp3", false));
+    }
+
+    [Fact]
+    public void EffectValuesSurviveBadSettings()
+    {
+        Assert.Equal([1, 250], EffectOptions.Values(VanishEffect.Teleport, null));
+        Assert.Equal([2, 250], EffectOptions.Values(VanishEffect.Teleport, new Dictionary<VanishEffect, double[]> { [VanishEffect.Teleport] = [99] }));
+        Assert.Equal([0.3, 6], EffectOptions.Values(VanishEffect.Dust, new Dictionary<VanishEffect, double[]> { [VanishEffect.Dust] = [-5, 7, 8] }));
     }
 }

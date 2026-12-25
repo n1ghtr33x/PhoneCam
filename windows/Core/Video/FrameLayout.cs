@@ -83,5 +83,15 @@ public static class FrameLayout
             Math.Clamp((layout.SrcY + v * layout.SrcHeight) / height, 0, 1));
     }
 
+    /// <summary>Обратно к ToSource: точка исходного кадра → точка превью. За краями превью выходит за 0…1.</summary>
+    public static (double X, double Y) ToOutput(double x, double y, int width, int height, PictureOptions options)
+    {
+        var layout = Compute(width, height, options);
+        double u = (x * width - layout.SrcX) / layout.SrcWidth, v = (y * height - layout.SrcY) / layout.SrcHeight;
+        if (options.FlipHorizontal) u = 1 - u;
+        if (options.FlipVertical) v = 1 - v;
+        return ((layout.DstX + u * layout.DstWidth) / options.OutputWidth, (layout.DstY + v * layout.DstHeight) / options.OutputHeight);
+    }
+
     private static int Even(double value, int limit) => Math.Clamp((int)Math.Round(value / 2) * 2, 2, limit);
 }
